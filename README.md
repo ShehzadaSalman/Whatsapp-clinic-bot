@@ -24,8 +24,9 @@ It greets patients, answers only from clinic data, books / reschedules / cancels
 - Emergency and medical-advice safety paths, AI-failure handover, unsupported-media reply asking for text.
 - English, Urdu and Roman Urdu reply catalogues.
 - Admin CLI for listing conversations, clearing a pause, and per-person privacy deletion.
+- Automatic deletion of chat data after 30 days (configurable); appointments are kept.
 - Works with **no AI provider** (built-in rule-based analyzer for English, Roman Urdu and Urdu) or with a swappable hosted model (OpenAI / Anthropic / Gemini).
-- 101 automated tests covering the required behaviours, using fake AI/WhatsApp/staff transports (no network needed).
+- 109 automated tests covering the required behaviours, using fake AI/WhatsApp/staff transports (no network needed).
 
 ---
 
@@ -60,7 +61,7 @@ cp .env.example .env
 # Open .env in your editor and fill the blank secrets yourself.
 # Never paste secrets into chat, tickets, screenshots or commits.
 
-npm test           # 101 tests, no network (no AI key needed either)
+npm test           # 109 tests, no network (no AI key needed either)
 npm run typecheck
 npm run dev        # http://localhost:3000
 ```
@@ -182,6 +183,7 @@ If neither staff channel is configured, handover still pauses the bot, and a cle
 | `HOST` | `0.0.0.0` | Interface to bind. Use `127.0.0.1` on a VPS behind Caddy/Nginx. |
 | `DB_PATH` | `./data/clinic.db` | SQLite file. Directory is created automatically. Use a persistent disk in production. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` or `silent`. `critical` lines are always emitted unless `silent`. |
+| `DATA_RETENTION_DAYS` | `30` | Days before chat data is permanently deleted. Appointments are kept. Positive integer. See [section 8](#8-admin-and-per-person-deletion). |
 | `CLINIC_CONFIG_PATH` | `./clinic.config.json` | Path to clinic facts. |
 | `WHATSAPP_MAX_RETRIES` | `3` | Retries after the first send attempt for temporary errors only. |
 | `WHATSAPP_RETRY_BASE_MS` | `500` | Base delay; delays are base × 2^attempt. |
@@ -251,6 +253,7 @@ clinic-receptionist-bot/
 │   ├── messages.ts              # English, Urdu and Roman Urdu reply catalogues
 │   ├── time.ts                  # Luxon timezone, slot generation, 24h-window helpers
 │   ├── db.ts                    # SQLite schema, users, flows, appointments, statuses, deletion
+│   ├── retention.ts             # Scheduled purge of chat data older than DATA_RETENTION_DAYS
 │   ├── whatsapp.ts              # Cloud API sends, BSUID recipient, retries, 131031 rule
 │   ├── messaging.ts             # 24h-window enforcement and template fallback
 │   ├── staff.ts                 # Staff webhook + staff WhatsApp alerts
@@ -262,6 +265,7 @@ clinic-receptionist-bot/
     ├── retry.test.ts            # Temporary retries, backoff limit, no retry for 131031/permanent
     ├── messaging-window.test.ts # 24h window, template fallback, 131047 fallback, staff alerts
     ├── booking.test.ts          # Booking, explicit yes, changes, double-booking, reschedule, cancel
+    ├── retention.test.ts        # 30-day chat purge, appointments kept, startup job, config
     ├── safety-language.test.ts  # Languages, grounded FAQ, handover, pause/resume, emergency, privacy
     └── local-ai.test.ts         # No-AI analyzer unit tests + full conversations with no external provider
 ```
@@ -308,14 +312,29 @@ Production: `node dist/admin.js list`, `node dist/admin.js resume --user 7`, `no
 
 For privacy requests, the stable reference is the `U<number>` in staff alerts or the masked row in `list`; operators can look up the person by phone/BSUID from their own records and run the deletion.
 
+### Automatic chat deletion after 30 days
+
+The server purges expired chat data at startup and every 6 hours. The period is `DATA_RETENTION_DAYS` (default 30).
+
+| Data | When it is deleted |
+| --- | --- |
+| Inbound message IDs, outbound delivery statuses | When the record itself is older than the period, even if the customer is still active. |
+| Conversation (language, unfinished booking flow, handover state) | After the customer has been inactive for the period. |
+| Contact (phone/BSUID) | With the conversation, but only if the customer has no appointments. |
+| Appointments, including past and cancelled ones | Never automatically. Use the per-person delete above. |
+
+A chat still paused for staff is also deleted once expired, so if that customer writes again the bot answers them. Customers whose chat has expired but who have appointments still appear in `list`.
+
+Deletion is permanent. Each run logs `retention_purge_completed` with counts only. The purge covers this database only, not backups, messages in WhatsApp itself, or data held by a hosted AI provider.
+
 ---
 
 ## 9. Tests
 
 ```bash
 npm test
-# Test Files  7 passed (7)
-#      Tests  101 passed (101)
+# Test Files  8 passed (8)
+#      Tests  109 passed (109)
 ```
 
 | Test file | What it proves |
@@ -326,6 +345,7 @@ npm test
 | `messaging-window.test.ts` | Free-form inside 24h; template outside (including exactly 24h); `131047` fallback to template; unrelated errors do not fall back; staff webhook payload has no PII; staff WhatsApp template outside staff window vs text inside; unconfigured staff channel logs clearly; webhook failure does not throw. |
 | `booking.test.ts` | Step-by-step collection; summary and no save before YES; ambiguous "ok" does not confirm; decline; detail change forces new confirmation; taken slot yields only free slots; two patients never share a slot; DB unique guard; slot taken after being offered; reschedule updates one row and frees old slot; cancel frees slot; numbered selection for multiple appointments; one-shot booking. |
 | `safety-language.test.ts` | Roman Urdu and Urdu replies + language persistence; FAQ grounded in config while ignoring AI-drafted reply; medical advice refused and handed over; pause blocks AI/replies; resume via staff; explicit human handover; out-of-scope handover; deterministic emergency before AI; AI-flagged emergency; AI failure handover; logs contain no phone/content; deletion removes one person's rows and leaves another's. |
+| `retention.test.ts` | Chat data deleted at exactly 30 days; appointments and their contact never deleted; active and staff-paused chats kept while old message records go; old unowned status rows removed; startup run logs no identifiers; failures do not crash; `DATA_RETENTION_DAYS` validation. |
 | `local-ai.test.ts` | `AI_PROVIDER=none` needs no `AI_API_KEY` (hosted providers still do); language detection, FAQ topics, emergencies, medical-advice/human/out-of-scope/uncertain handover; date/time parsing across English/Roman Urdu/Urdu; strict name and reason extraction; yes/no and negated-cancel handling; numbered/ordinal choices; unknown questions hand over instead of being stored. End-to-end with `LocalAiClient` and no external provider: step-by-step booking with explicit yes, Roman Urdu and Urdu bookings, grounded FAQs, double-booking prevention, reschedule, cancel/keep, handover + pause + resume, emergency. |
 
 Tests use fake AI responses (or the real `LocalAiClient`) plus the real engine, an in-memory SQLite database, and a fake `fetch` for the WhatsApp Graph API and staff webhook. They make no external requests and need no secrets.
@@ -374,5 +394,5 @@ Follow **[docs/MANUAL_TEST_SCRIPT.md](docs/MANUAL_TEST_SCRIPT.md)**. It covers g
 - In hosted AI modes (`openai` / `anthropic` / `gemini`), the provider receives the customer's message text and clinic facts for classification. The app does not log that text, but the provider's data-handling terms apply. In no-AI mode (`AI_PROVIDER=none`) message text never leaves the server.
 - Classification quality depends on the configured mode: the hosted model handles broader natural language; the local rules cover common English/Roman Urdu/Urdu phrasings and hand over when unsure. Misclassifications are handled safely at confirmation (fresh summary / no save) and uncertain cases hand over, but review logs and try the manual script before go-live.
 - `reply` text from a hosted model is intentionally ignored. Answers come from fixed templates and `clinic.config.json`.
-- No automatic data-retention purge, no admin web UI, no payment processing, and no template-management API. Use the CLI and WhatsApp Manager.
+- No admin web UI, no payment processing, and no template-management API. Use the CLI and WhatsApp Manager.
 - No credentials or `.env` are shipped; generate your own System User token, app secret and verify token.

@@ -140,6 +140,7 @@ export function makeConfig(
     host: '127.0.0.1',
     dbPath: ':memory:',
     logLevel: 'debug',
+    retentionDays: 30,
     clinic,
     whatsapp: {
       token: 'test-whatsapp-token',
