@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AiProviderName, Clinic, Language } from './types';
 import { LANGUAGES } from './types';
 import { isLogLevel, type LogLevel } from './logger';
+import { DEFAULT_RETENTION_DAYS } from './retention';
 
 export interface WhatsAppConfig {
   token: string;
@@ -35,6 +36,8 @@ export interface AppConfig {
   host: string;
   dbPath: string;
   logLevel: LogLevel;
+  /** Automatic deletion window for chat data, in days. Appointments are kept. */
+  retentionDays: number;
   whatsapp: WhatsAppConfig;
   staff: StaffConfig;
   ai: AiConfig;
@@ -212,6 +215,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     host: envValue(env, 'HOST') ?? '0.0.0.0',
     dbPath: envValue(env, 'DB_PATH') ?? './data/clinic.db',
     logLevel: logLevelRaw,
+    retentionDays: parsePositiveInt(
+      'DATA_RETENTION_DAYS',
+      envValue(env, 'DATA_RETENTION_DAYS'),
+      DEFAULT_RETENTION_DAYS,
+    ),
     whatsapp: {
       token: envValue(env, 'WHATSAPP_TOKEN')!,
       phoneNumberId: envValue(env, 'WHATSAPP_PHONE_NUMBER_ID')!,

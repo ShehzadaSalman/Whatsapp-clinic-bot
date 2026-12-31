@@ -297,7 +297,8 @@ sudo -u clinic DB_PATH=/opt/clinic-bot/data/clinic.db node dist/admin.js delete 
 - [ ] Templates `staff_handover` and `clinic_update` are approved (or your chosen names are configured).
 - [ ] Staff alert webhook or staff WhatsApp number set and tested via a handover in the phone script.
 - [ ] Admin CLI works from the deployed host and can list, resume and delete.
-- [ ] Backups scheduled and retention understood.
+- [ ] `DATA_RETENTION_DAYS` is right for the clinic (default 30). The first start permanently deletes chat data already older than that; appointments are kept.
+- [ ] Backups scheduled and retention understood. Backups are not covered by the automatic purge, so expire them separately.
 - [ ] Run [`MANUAL_TEST_SCRIPT.md`](MANUAL_TEST_SCRIPT.md) against the deployed URL.
 
 ---

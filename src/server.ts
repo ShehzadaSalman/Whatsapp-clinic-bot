@@ -7,6 +7,7 @@ import { ConversationEngine } from './engine';
 import { Logger } from './logger';
 import { MessagingService } from './messaging';
 import { WebhookProcessor } from './processor';
+import { startRetentionJob } from './retention';
 import { StaffNotifier } from './staff';
 import { WhatsAppClient } from './whatsapp';
 
@@ -29,6 +30,7 @@ function main(): void {
     now: () => Date.now(),
   });
   const app = createApp({ config, processor, logger });
+  const retention = startRetentionJob({ db, logger, retentionDays: config.retentionDays });
 
   if (!config.staff.whatsappNumber && !config.staff.alertWebhookUrl) {
     logger.error('staff_notification_unconfigured_at_startup', {
@@ -44,6 +46,7 @@ function main(): void {
       whatsappApiVersion: config.whatsapp.apiVersion,
       aiProvider: config.ai.provider,
       aiModel: config.ai.model,
+      retentionDays: config.retentionDays,
       timezone: config.clinic.timezone,
     });
   });
@@ -53,6 +56,7 @@ function main(): void {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info('server_shutdown_started', { signal });
+    retention.stop();
     server.close();
     server.closeIdleConnections?.();
     const force = setTimeout(() => {

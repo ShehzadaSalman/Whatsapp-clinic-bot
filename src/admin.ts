@@ -114,10 +114,14 @@ function iso(ms: number | null): string {
 function listCommand(db: Db, args: ParsedArgs): void {
   const rows = db
     .prepare(
-      `SELECT c.user_id, c.language, c.mode, c.handover_reason, c.handover_at, c.updated_at,
+      // Expired chats are purged but bookings are kept, so also list customers
+      // who only have appointments; otherwise staff could not find them.
+      `SELECT u.id AS user_id, COALESCE(c.language, '-') AS language, COALESCE(c.mode, 'bot') AS mode,
+              c.handover_reason, c.handover_at, COALESCE(c.updated_at, u.updated_at) AS updated_at,
               u.wa_id, u.bsuid
-       FROM conversations c JOIN users u ON u.id = c.user_id
-       ORDER BY c.updated_at DESC, c.user_id DESC`,
+       FROM users u LEFT JOIN conversations c ON c.user_id = u.id
+       WHERE c.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM appointments a WHERE a.user_id = u.id)
+       ORDER BY updated_at DESC, u.id DESC`,
     )
     .all() as any[];
 
