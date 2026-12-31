@@ -1,0 +1,22 @@
+# Secrets - never commit this file
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Local SQLite database (contains personal data)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Logs and OS files
+*.log
+npm-debug.log*
+.DS_Store

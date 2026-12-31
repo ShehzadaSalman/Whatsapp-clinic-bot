@@ -1,0 +1,31 @@
+{
+  "name": "Candibly Demo Clinic",
+  "timezone": "Asia/Karachi",
+  "address": "12-A, Main Boulevard, Gulberg III, Lahore, Pakistan",
+  "appointmentMinutes": 30,
+  "hours": {
+    "schedule": [
+      { "days": ["mon", "tue", "wed", "thu", "fri", "sat"], "open": "09:00", "close": "19:00" }
+    ],
+    "text": {
+      "en": "Monday to Saturday, 9:00 AM to 7:00 PM (closed Sunday), Asia/Karachi time",
+      "ur": "پیر تا ہفتہ، صبح 9:00 بجے سے شام 7:00 بجے تک (اتوار بند)، Asia/Karachi وقت",
+      "roman_ur": "Peer se Hafta, 9:00 AM se 7:00 PM (Sunday band), Asia/Karachi time"
+    },
+    "shortText": {
+      "en": "Mon-Sat, 9:00 AM-7:00 PM",
+      "ur": "پیر تا ہفتہ، 9:00 AM تا 7:00 PM",
+      "roman_ur": "Peer se Hafta, 9:00 AM se 7:00 PM"
+    }
+  },
+  "doctors": [
+    { "name": "Dr. Ayesha Khan", "specialty": "General Physician" },
+    { "name": "Dr. Bilal Ahmed", "specialty": "Dentist" }
+  ],
+  "services": [
+    { "name": "General consultation", "pricePkr": 2000 },
+    { "name": "Dental check-up and cleaning", "pricePkr": 3000 },
+    { "name": "Tooth extraction", "pricePkr": 5000 },
+    { "name": "Minor wound dressing", "pricePkr": 1500 }
+  ]
+}
