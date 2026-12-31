@@ -27,5 +27,12 @@
     { "name": "Dental check-up and cleaning", "pricePkr": 3000 },
     { "name": "Tooth extraction", "pricePkr": 5000 },
     { "name": "Minor wound dressing", "pricePkr": 1500 }
+  ],
+  "reasons": [
+    { "en": "Pain or discomfort", "ur": "درد یا تکلیف", "roman_ur": "Dard ya takleef" },
+    { "en": "Fever, cough or flu", "ur": "بخار، کھانسی یا نزلہ", "roman_ur": "Bukhar, khansi, nazla" },
+    { "en": "Routine check-up", "ur": "معمول کا چیک اپ", "roman_ur": "Routine check-up" },
+    { "en": "Follow-up visit", "ur": "فالو اپ وزٹ", "roman_ur": "Follow-up visit" },
+    { "en": "Injury or wound", "ur": "چوٹ یا زخم", "roman_ur": "Chot ya zakhm" }
   ]
 }

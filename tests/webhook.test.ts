@@ -97,7 +97,7 @@ describe('webhook verification and signatures', () => {
     expect(h.ai.inputs).toHaveLength(1);
     expect(h.whatsappBodies()).toHaveLength(1);
     expect(h.lastBody().to).toBe('923001234567');
-    expect(h.lastBody().type).toBe('text');
+    expect(h.lastBody().type).toBe('interactive');
     expect(h.lastText()).toContain('Candibly Demo Clinic');
   });
 

@@ -4,6 +4,7 @@ import {
   findOrCreateUser,
   getConversation,
   pauseForHuman,
+  saveConversation,
   touchLastInbound,
   type Db,
   type Identity,
@@ -12,12 +13,13 @@ import type { ConversationEngine } from './engine';
 import type { Logger } from './logger';
 import type { CustomerMessenger } from './messaging';
 import type { StaffNotifier } from './staff';
-import type { HandleResult, User } from './types';
+import type { HandleResult, OutgoingMessage, User } from './types';
 
 export interface WebhookContact {
   wa_id?: string;
   user_id?: string;
   parent_user_id?: string;
+  profile?: { name?: string };
 }
 
 export interface WebhookMessage {
@@ -27,6 +29,12 @@ export interface WebhookMessage {
   timestamp?: string;
   type?: string;
   text?: { body?: string };
+  /** Sent when the customer taps a reply button or a list row. */
+  interactive?: {
+    type?: string;
+    button_reply?: { id?: string; title?: string };
+    list_reply?: { id?: string; title?: string; description?: string };
+  };
 }
 
 export interface WebhookStatusError {
@@ -74,6 +82,13 @@ export interface ProcessorDeps {
   notifier: StaffNotifier;
   logger: Logger;
   now: () => number;
+}
+
+/** Profile names are free text; keep only ones that could be a person's name. */
+function usableProfileName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const name = value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  return /^\p{L}[\p{L}\p{M} .'’-]{1,59}$/u.test(name) ? name : null;
 }
 
 /**
@@ -180,6 +195,11 @@ export class WebhookProcessor {
       return;
     }
 
+    if (contact?.profile) {
+      const profileName = usableProfileName(contact.profile.name);
+      if (profileName !== conversation.profileName) saveConversation(db, user.id, { profileName }, nowMs);
+    }
+
     const isText = message.type === 'text' && typeof message.text?.body === 'string';
     logger.info('inbound_message_received', {
       userId: user.id,
@@ -189,8 +209,15 @@ export class WebhookProcessor {
       hasBsuid: Boolean(user.bsuid),
     });
 
+    const optionId =
+      message.type === 'interactive'
+        ? (message.interactive?.button_reply?.id ?? message.interactive?.list_reply?.id)
+        : undefined;
+
     let result: HandleResult;
-    if (isText) {
+    if (typeof optionId === 'string') {
+      result = engine.handleTap(user, optionId, nowMs);
+    } else if (isText) {
       result = await engine.handleText(user, message.text!.body!, nowMs);
     } else {
       result = engine.handleUnsupported(user, nowMs);
@@ -206,10 +233,10 @@ export class WebhookProcessor {
     await this.sendReplies(user, result.replies, nowMs);
   }
 
-  private async sendReplies(user: User, replies: string[], nowMs: number): Promise<void> {
-    for (const text of replies) {
+  private async sendReplies(user: User, replies: OutgoingMessage[], nowMs: number): Promise<void> {
+    for (const message of replies) {
       try {
-        await this.deps.messenger.sendReply(user, text, nowMs);
+        await this.deps.messenger.sendReply(user, message, nowMs);
       } catch (error: any) {
         // Never log the reply text or the recipient. An outbound failure must
         // not stop later replies or prevent the handover pause/notification.
