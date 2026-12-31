@@ -1,6 +1,10 @@
 import type { AiAnalyzeInput, AiAnalysis, AiProviderName, FaqTopic, Language } from './types';
 import { LANGUAGES } from './types';
 import { isHhMm, isIsoDate } from './time';
+import { LocalAiClient } from './local-ai';
+
+/** Providers that call an external HTTP API. `none` uses the built-in local rules. */
+export type HttpProviderName = Exclude<AiProviderName, 'none'>;
 
 export interface AiClient {
   analyze(input: AiAnalyzeInput): Promise<AiAnalysis>;
@@ -221,7 +225,7 @@ export class HttpAiClient implements AiClient {
   private readonly fetchImpl: FetchLike;
 
   constructor(
-    private readonly config: { provider: AiProviderName; apiKey: string; model: string; baseUrl: string },
+    private readonly config: { provider: HttpProviderName; apiKey: string; model: string; baseUrl: string },
     options: { fetchImpl?: FetchLike } = {},
   ) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -301,5 +305,7 @@ export function createAiClient(
   config: { provider: AiProviderName; apiKey: string; model: string; baseUrl: string },
   options: { fetchImpl?: FetchLike } = {},
 ): AiClient {
-  return new HttpAiClient(config, options);
+  const provider = config.provider;
+  if (provider === 'none') return new LocalAiClient();
+  return new HttpAiClient({ ...config, provider }, options);
 }

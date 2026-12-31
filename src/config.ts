@@ -41,13 +41,15 @@ export interface AppConfig {
   clinic: Clinic;
 }
 
-const DEFAULT_MODELS: Record<AiProviderName, string> = {
+type HttpProvider = Exclude<AiProviderName, 'none'>;
+
+const DEFAULT_MODELS: Record<HttpProvider, string> = {
   openai: 'gpt-4.1-mini',
   anthropic: 'claude-sonnet-4-5',
   gemini: 'gemini-2.5-flash',
 };
 
-const DEFAULT_BASE_URLS: Record<AiProviderName, string> = {
+const DEFAULT_BASE_URLS: Record<HttpProvider, string> = {
   openai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
   gemini: 'https://generativelanguage.googleapis.com',
@@ -58,7 +60,6 @@ const REQUIRED_SECRETS = [
   'WHATSAPP_PHONE_NUMBER_ID',
   'WHATSAPP_APP_SECRET',
   'WHATSAPP_VERIFY_TOKEN',
-  'AI_API_KEY',
 ] as const;
 
 function envValue(env: NodeJS.ProcessEnv, key: string): string | null {
@@ -174,11 +175,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}. See .env.example.`);
   }
 
-  const providerRaw = (envValue(env, 'AI_PROVIDER') ?? 'openai').toLowerCase();
-  if (providerRaw !== 'openai' && providerRaw !== 'anthropic' && providerRaw !== 'gemini') {
-    throw new Error('AI_PROVIDER must be one of: openai, anthropic, gemini');
+  const aiDisabled = (envValue(env, 'AI_ENABLED') ?? '').toLowerCase() === 'false';
+  const providerRaw = (envValue(env, 'AI_PROVIDER') ?? (aiDisabled ? 'none' : 'openai')).toLowerCase();
+  if (providerRaw !== 'openai' && providerRaw !== 'anthropic' && providerRaw !== 'gemini' && providerRaw !== 'none') {
+    throw new Error('AI_PROVIDER must be one of: openai, anthropic, gemini, none');
   }
   const provider = providerRaw as AiProviderName;
+  const apiKey = envValue(env, 'AI_API_KEY');
+  if (provider !== 'none' && !apiKey) {
+    throw new Error(
+      'Missing required environment variables: AI_API_KEY (or set AI_PROVIDER=none to run the built-in rules without an AI provider). See .env.example.',
+    );
+  }
+  const httpProvider = provider === 'none' ? null : (provider as HttpProvider);
 
   const clinicPath = path.resolve(envValue(env, 'CLINIC_CONFIG_PATH') ?? 'clinic.config.json');
   const clinic = loadClinicConfig(clinicPath);
@@ -228,9 +237,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     ai: {
       provider,
-      apiKey: envValue(env, 'AI_API_KEY')!,
-      model: envValue(env, 'AI_MODEL') ?? DEFAULT_MODELS[provider],
-      baseUrl: (envValue(env, 'AI_BASE_URL') ?? DEFAULT_BASE_URLS[provider]).replace(/\/+$/, ''),
+      apiKey: httpProvider ? apiKey! : '',
+      model: httpProvider ? envValue(env, 'AI_MODEL') ?? DEFAULT_MODELS[httpProvider] : 'local-rules',
+      baseUrl: httpProvider
+        ? (envValue(env, 'AI_BASE_URL') ?? DEFAULT_BASE_URLS[httpProvider]).replace(/\/+$/, '')
+        : '',
     },
     clinic,
   };

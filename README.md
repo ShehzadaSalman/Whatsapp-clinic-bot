@@ -4,6 +4,8 @@ A complete, runnable clinic receptionist for **Meta's official WhatsApp Cloud AP
 
 It greets patients, answers only from clinic data, books / reschedules / cancels appointments, checks live availability, prevents double-booking in the database, confirms details before saving, replies in **English / Urdu / Roman Urdu**, and hands the chat to a human when asked or unsure. No credentials are included in this project; `.env` is gitignored.
 
+**It runs with no AI provider at all.** `AI_PROVIDER=none` (the default in `.env.example`) selects a built-in deterministic language/intent analyzer, so the bot needs no `AI_API_KEY` and no message text leaves the server. You can switch to OpenAI, Anthropic or Gemini later by changing `AI_PROVIDER` and adding `AI_API_KEY` — nothing else changes.
+
 > The clinic name, address, doctors, services, prices and hours are clearly labelled demo data. Replace them in `clinic.config.json` before any real use.
 
 ---
@@ -22,7 +24,8 @@ It greets patients, answers only from clinic data, books / reschedules / cancels
 - Emergency and medical-advice safety paths, AI-failure handover, unsupported-media reply asking for text.
 - English, Urdu and Roman Urdu reply catalogues.
 - Admin CLI for listing conversations, clearing a pause, and per-person privacy deletion.
-- 49 automated tests covering the required behaviours, using fake AI/WhatsApp/staff transports (no network needed).
+- Works with **no AI provider** (built-in rule-based analyzer for English, Roman Urdu and Urdu) or with a swappable hosted model (OpenAI / Anthropic / Gemini).
+- 101 automated tests covering the required behaviours, using fake AI/WhatsApp/staff transports (no network needed).
 
 ---
 
@@ -57,7 +60,7 @@ cp .env.example .env
 # Open .env in your editor and fill the blank secrets yourself.
 # Never paste secrets into chat, tickets, screenshots or commits.
 
-npm test           # 49 tests, no network
+npm test           # 101 tests, no network (no AI key needed either)
 npm run typecheck
 npm run dev        # http://localhost:3000
 ```
@@ -101,8 +104,9 @@ Copy [`.env.example`](.env.example) to `.env`. Required values are blank on purp
 | `WHATSAPP_TOKEN` | System User access token with WhatsApp permissions. Generate it yourself; see `docs/META_SETUP.md`. |
 | `WHATSAPP_APP_SECRET` | App secret from App Dashboard → App settings → Basic. Used only for webhook signature verification. |
 | `WHATSAPP_VERIFY_TOKEN` | Random string you invent. Must match the Verify token entered in the App Dashboard. `openssl rand -hex 32` works well. |
-| `AI_API_KEY` | API key for `AI_PROVIDER`. |
 | `WHATSAPP_PHONE_NUMBER_ID` | Prefilled: `1464380190100221` (used in the send endpoint). |
+
+`AI_API_KEY` is **not** required when `AI_PROVIDER=none` or `AI_ENABLED=false`. It is required only for the hosted providers (`openai`, `anthropic`, `gemini`), and the app tells you at startup if it is missing.
 
 ### Identifiers already prefilled
 
@@ -116,9 +120,24 @@ Copy [`.env.example`](.env.example) to `.env`. Required values are blank on purp
 
 | Variable | Values / default | Notes |
 | --- | --- | --- |
-| `AI_PROVIDER` | `openai` (default), `anthropic`, `gemini` | Raw HTTP: OpenAI Chat Completions, Anthropic Messages, Gemini `generateContent`. No vendor SDK is required. |
+| `AI_PROVIDER` | `none`, `openai`, `anthropic`, `gemini` (code default when unset: `openai`; `.env.example` sets `none`) | `none` runs the built-in rule-based analyzer (`src/local-ai.ts`, reported model `local-rules`) with **no** API key and no external requests. The others call the vendor over raw HTTP (OpenAI Chat Completions, Anthropic Messages, Gemini `generateContent`); no vendor SDK is required. |
+| `AI_ENABLED` | `true` (default) / `false` | `false` is a shorthand for `AI_PROVIDER=none` when `AI_PROVIDER` is not set. |
+| `AI_API_KEY` | Required for `openai` / `anthropic` / `gemini` | Not needed (and ignored) for `none`. |
 | `AI_MODEL` | `gpt-4.1-mini` / `claude-sonnet-4-5` / `gemini-2.5-flash` | Override with any model your provider account can use. |
 | `AI_BASE_URL` | Provider default | Override only for a compatible gateway/proxy. OpenAI default `https://api.openai.com/v1`; Anthropic `https://api.anthropic.com`; Gemini `https://generativelanguage.googleapis.com` (no trailing slash). |
+
+#### No-AI mode (`AI_PROVIDER=none`)
+
+Both modes share the same architecture: the analyzer only **classifies** the message (language, intent, and any name, reason, date, time, numbered choice, FAQ topic, handover or emergency flag). Every reply, clinic fact, slot list, confirmation and database write is produced by the same deterministic engine and templates in both modes.
+
+The local analyzer is deliberately conservative:
+
+- **Deterministic rules, all three languages.** Roman Urdu and Urdu-script dates/times (`kal`, `parson`, `subah/shaam`, `10 baje`, `کل صبح 10 بجے`), English dates/times (`tomorrow 3pm`, `07/01 at 4pm`, `Friday 11am`), explicit names (`my name is …`, `mera naam …`, `میرا نام …`, `book for my son Ali`), reasons (`fever`, `bukhar`, `بخار`, `dental checkup`), yes/no and cancel-negation phrases (`don't cancel`, `cancel nahi karna`), numbered/ordinal choices (`1`, `the second one`, `do wala`).
+- **Only bookable slots are offered** by the engine, never by the analyzer. A plain `4pm` reply, an out-of-hours time, or a time on Sunday goes through the same validation and free-slot offering as in AI mode.
+- **Conservative fallback.** If the analyzer is not confident (an unexpected question in the middle of booking, an unclear message, an existing-appointment query it cannot answer), it returns a handover instead of guessing, and the engine passes the chat to staff.
+- **Safety first.** Emergency, medical-advice, human-request and out-of-scope checks are deterministic regex rules and run before anything else, identically in both modes.
+
+Limitations of no-AI mode: it understands the phrasings its rules cover. Free-form messages with unusual wording, heavy spelling mistakes, or mixed scripts may fall back to handover (never to a wrong booking). If you need broader natural-language coverage, set a hosted provider and key — the rest of the bot behaves the same.
 
 ### Staff handover notifications
 
@@ -184,7 +203,7 @@ Meta POST /webhook
           → handover result? pause conversation, then notify staff
 ```
 
-**AI is only the language-understanding layer.** It classifies the message and extracts fields (name, reason, clinic-local date/time, menu choice, FAQ topic, handover/emergency flags). **All customer-facing replies, clinic facts, slot lists, confirmations and booking writes are generated and validated by application code.** The model's `reply` field is ignored, so it cannot invent a price, doctor, hour or availability.
+**The analyzer (hosted model or built-in local rules) is only the language-understanding layer.** It classifies the message and extracts fields (name, reason, clinic-local date/time, menu choice, FAQ topic, handover/emergency flags). **All customer-facing replies, clinic facts, slot lists, confirmations and booking writes are generated and validated by application code.** Any model `reply` field is ignored, so nothing can invent a price, doctor, hour or availability.
 
 **Booking:** collects name → short visit reason → preferred date/time. Dates/times are validated against the configured schedule and future time, and checked against booked slots. If the requested slot is not free, the bot lists only free slots from that date or the next available days. It repeats the full summary and saves only when the customer clearly confirms (`yes`, `haan`, `ji`, `theek hai`, etc.). A new detail given during confirmation forces a fresh summary.
 
@@ -227,7 +246,8 @@ clinic-receptionist-bot/
 │   ├── signature.ts             # HMAC-SHA256 verification with timingSafeEqual
 │   ├── processor.ts             # Webhook parsing, dedupe, statuses, reply sending, handover pause
 │   ├── engine.ts                # Deterministic conversation state machine and slot logic
-│   ├── ai.ts                    # Swappable OpenAI / Anthropic / Gemini NLU client + prompt
+│   ├── ai.ts                    # AiClient interface, normalization, OpenAI/Anthropic/Gemini HTTP client
+│   ├── local-ai.ts              # Built-in no-AI analyzer (AI_PROVIDER=none): rules for EN/Roman Urdu/Urdu
 │   ├── messages.ts              # English, Urdu and Roman Urdu reply catalogues
 │   ├── time.ts                  # Luxon timezone, slot generation, 24h-window helpers
 │   ├── db.ts                    # SQLite schema, users, flows, appointments, statuses, deletion
@@ -242,7 +262,8 @@ clinic-receptionist-bot/
     ├── retry.test.ts            # Temporary retries, backoff limit, no retry for 131031/permanent
     ├── messaging-window.test.ts # 24h window, template fallback, 131047 fallback, staff alerts
     ├── booking.test.ts          # Booking, explicit yes, changes, double-booking, reschedule, cancel
-    └── safety-language.test.ts  # Languages, grounded FAQ, handover, pause/resume, emergency, privacy
+    ├── safety-language.test.ts  # Languages, grounded FAQ, handover, pause/resume, emergency, privacy
+    └── local-ai.test.ts         # No-AI analyzer unit tests + full conversations with no external provider
 ```
 
 ---
@@ -293,8 +314,8 @@ For privacy requests, the stable reference is the `U<number>` in staff alerts or
 
 ```bash
 npm test
-# Test Files  6 passed (6)
-#      Tests  49 passed (49)
+# Test Files  7 passed (7)
+#      Tests  101 passed (101)
 ```
 
 | Test file | What it proves |
@@ -305,8 +326,9 @@ npm test
 | `messaging-window.test.ts` | Free-form inside 24h; template outside (including exactly 24h); `131047` fallback to template; unrelated errors do not fall back; staff webhook payload has no PII; staff WhatsApp template outside staff window vs text inside; unconfigured staff channel logs clearly; webhook failure does not throw. |
 | `booking.test.ts` | Step-by-step collection; summary and no save before YES; ambiguous "ok" does not confirm; decline; detail change forces new confirmation; taken slot yields only free slots; two patients never share a slot; DB unique guard; slot taken after being offered; reschedule updates one row and frees old slot; cancel frees slot; numbered selection for multiple appointments; one-shot booking. |
 | `safety-language.test.ts` | Roman Urdu and Urdu replies + language persistence; FAQ grounded in config while ignoring AI-drafted reply; medical advice refused and handed over; pause blocks AI/replies; resume via staff; explicit human handover; out-of-scope handover; deterministic emergency before AI; AI-flagged emergency; AI failure handover; logs contain no phone/content; deletion removes one person's rows and leaves another's. |
+| `local-ai.test.ts` | `AI_PROVIDER=none` needs no `AI_API_KEY` (hosted providers still do); language detection, FAQ topics, emergencies, medical-advice/human/out-of-scope/uncertain handover; date/time parsing across English/Roman Urdu/Urdu; strict name and reason extraction; yes/no and negated-cancel handling; numbered/ordinal choices; unknown questions hand over instead of being stored. End-to-end with `LocalAiClient` and no external provider: step-by-step booking with explicit yes, Roman Urdu and Urdu bookings, grounded FAQs, double-booking prevention, reschedule, cancel/keep, handover + pause + resume, emergency. |
 
-Tests use fake AI responses, an in-memory SQLite database, and a fake `fetch` for the WhatsApp Graph API and staff webhook. They make no external requests and need no secrets.
+Tests use fake AI responses (or the real `LocalAiClient`) plus the real engine, an in-memory SQLite database, and a fake `fetch` for the WhatsApp Graph API and staff webhook. They make no external requests and need no secrets.
 
 ---
 
@@ -349,8 +371,8 @@ Follow **[docs/MANUAL_TEST_SCRIPT.md](docs/MANUAL_TEST_SCRIPT.md)**. It covers g
 - Single clinic, single capacity per slot. There are no per-doctor rosters, buffers, holidays, or multi-location calendars. Booking a time blocks it clinic-wide.
 - SQLite plus an in-process processing queue means **one application instance**. Multiple replicas would need a shared database and queue; do not scale horizontally on this design.
 - Only inbound `text` messages are processed; all other types get the "please send text" reply. Button/list replies are not interpreted.
-- AI providers receive the customer's message text and clinic facts for classification. The app does not log that text, but the chosen AI provider's data-handling terms apply.
-- The AI classification quality depends on the configured model. A misclassification is handled safely at confirmation (fresh summary / no save) and uncertain cases hand over, but review logs and test with your model before go-live.
-- `reply` text from the AI is intentionally ignored. Answers come from fixed templates and `clinic.config.json`.
+- In hosted AI modes (`openai` / `anthropic` / `gemini`), the provider receives the customer's message text and clinic facts for classification. The app does not log that text, but the provider's data-handling terms apply. In no-AI mode (`AI_PROVIDER=none`) message text never leaves the server.
+- Classification quality depends on the configured mode: the hosted model handles broader natural language; the local rules cover common English/Roman Urdu/Urdu phrasings and hand over when unsure. Misclassifications are handled safely at confirmation (fresh summary / no save) and uncertain cases hand over, but review logs and try the manual script before go-live.
+- `reply` text from a hosted model is intentionally ignored. Answers come from fixed templates and `clinic.config.json`.
 - No automatic data-retention purge, no admin web UI, no payment processing, and no template-management API. Use the CLI and WhatsApp Manager.
 - No credentials or `.env` are shipped; generate your own System User token, app secret and verify token.

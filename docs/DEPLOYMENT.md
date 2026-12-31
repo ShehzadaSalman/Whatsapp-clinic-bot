@@ -39,12 +39,14 @@ Health check path: `GET /health` → `200 {"status":"ok"}`. In `package.json`, `
 4. **Add a volume** to the service (Service → Volumes / right-click → Add Volume) and mount it at **`/data`**. The app must store its database on this volume; without it, every deploy or restart wipes all bookings and dedupe records.
 5. Open **Variables → Raw Editor** (or add one by one) and set:
    - `DB_PATH=/data/clinic.db`
-   - `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `AI_API_KEY`
-   - Optional: `AI_PROVIDER`, `AI_MODEL`, `STAFF_ALERT_WEBHOOK_URL`, `STAFF_ALERT_WEBHOOK_TOKEN`, `STAFF_WHATSAPP_NUMBER`, template names, `LOG_LEVEL=info`
+   - `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`
+   - `AI_PROVIDER=none` — uses the built-in rule-based analyzer. **No `AI_API_KEY` is needed**; if an old `AI_API_KEY` variable is still present, you can delete it.
+   - Only if you want a hosted model instead: `AI_PROVIDER=openai` (or `anthropic` / `gemini`) **plus** `AI_API_KEY`, optional `AI_MODEL`.
+   - Recommended: `STAFF_ALERT_WEBHOOK_URL` (and/or `STAFF_WHATSAPP_NUMBER`) so handovers actually alert someone; optional `STAFF_ALERT_WEBHOOK_TOKEN`, template names, `LOG_LEVEL=info`.
    - Do **not** set `PORT`: Railway injects it and the app reads it. `HOST` defaults to `0.0.0.0`.
    - Do **not** commit these to the repo; enter them only in Railway.
 6. **Settings → Networking → Generate Domain** (or attach a custom domain). Railway gives you HTTPS automatically. Your Meta callback URL is `https://<railway-domain>/webhook`.
-7. Wait for the deploy to finish. In **Deploy Logs**, confirm the line `server_started` includes `"dbPath":"/data/clinic.db"` — that proves the app is writing to the mounted volume and not ephemeral storage. Then check:
+7. Wait for the deploy to finish. In **Deploy Logs**, confirm the line `server_started` includes `"dbPath":"/data/clinic.db"` — that proves the app is writing to the mounted volume and not ephemeral storage — and, in no-AI mode, `"aiProvider":"none","aiModel":"local-rules"`. Then check:
    ```bash
    curl https://<railway-domain>/health
    # {"status":"ok"}
@@ -62,7 +64,8 @@ Health check path: `GET /health` → `200 {"status":"ok"}`. In `package.json`, `
 
 **Troubleshooting:**
 - Build fails on `better-sqlite3`: confirm the build is using Node 24 from `.nvmrc`; Railpack provides a C++ toolchain if a prebuilt binary is unavailable. Avoid pinning an unsupported Node version.
-- The service restarts repeatedly or `/health` never goes green: open Deploy Logs; a startup error lists missing variable names or the clinic config path, never secret values.
+- The service restarts repeatedly or `/health` never goes green: open Deploy Logs; a startup error lists missing variable names or the clinic config path, never secret values. `Missing required environment variables: AI_API_KEY` means `AI_PROVIDER` is not set to `none` (the default when unset is `openai`) — set `AI_PROVIDER=none` or add the key.
+- `no such table` / data missing after redeploy: the volume is not mounted at `/data` or `DB_PATH` is not `/data/clinic.db`; check the `dbPath` in the `server_started` log line.
 - Data disappears after a deploy: the volume is not mounted at `/data`, or `DB_PATH` is not `/data/clinic.db`.
 
 ---
@@ -79,7 +82,7 @@ Health check path: `GET /health` → `200 {"status":"ok"}`. In `package.json`, `
    - **Instance type:** one instance only (no autoscaling; avoid "zero-downtime deploys" if they would briefly run two instances against SQLite).
    - **Node version:** uses `.nvmrc` (Node 24 LTS); minimum supported is Node 22.
 4. **Environment → Add Disk** (paid feature on most plans): mount path `/data`, size as needed. Set `DB_PATH=/data/clinic.db`. Without a disk, Render's filesystem is ephemeral and data is lost on every deploy/restart.
-5. Add environment variables/secrets (same list as Railway). `PORT` is injected by Render; the app reads it. `HOST` defaults to `0.0.0.0`.
+5. Add environment variables/secrets (same list as Railway, including `AI_PROVIDER=none` for no-AI mode — no `AI_API_KEY` needed; set `AI_PROVIDER` + `AI_API_KEY` only for a hosted model). `PORT` is injected by Render; the app reads it. `HOST` defaults to `0.0.0.0`.
 6. Deploy. Render provides `https://<service>.onrender.com` with TLS. Callback URL: `https://<service>.onrender.com/webhook`.
 7. Verify `/health` and the deploy logs. Use Render's **Shell** to run `node dist/admin.js list` (it runs inside the same service and sees the disk).
 
@@ -158,6 +161,7 @@ PORT=3000
 HOST=127.0.0.1          # only Caddy talks to the app
 DB_PATH=/opt/clinic-bot/data/clinic.db
 LOG_LEVEL=info
+AI_PROVIDER=none        # built-in analyzer; omit AI_API_KEY. Use openai/anthropic/gemini + AI_API_KEY for a hosted model.
 ```
 
 Also set `STAFF_ALERT_WEBHOOK_URL` and/or `STAFF_WHATSAPP_NUMBER`, and the template names if you renamed them.
@@ -285,6 +289,7 @@ sudo -u clinic DB_PATH=/opt/clinic-bot/data/clinic.db node dist/admin.js delete 
 - [ ] `GET https://<host>/health` returns `{"status":"ok"}`.
 - [ ] Logs show `server_started` once and no `staff_notification_unconfigured_at_startup` warning (or you accept the warning knowingly).
 - [ ] `.env` is not in the repo (`git status` clean of secrets) and secrets are set in the platform's environment settings.
+- [ ] `AI_PROVIDER` is set explicitly (`none` for no-AI mode, with no `AI_API_KEY`; or a hosted provider with `AI_API_KEY`).
 - [ ] Persistent disk/volume mounted at `/data` and `DB_PATH=/data/clinic.db`; `server_started` logs that `dbPath`; after a redeploy, existing conversations/bookings are still visible in `admin list`.
 - [ ] Exactly one instance/replica is running.
 - [ ] Meta callback URL is `https://<host>/webhook`; verification succeeds; the `messages` field is subscribed and the app is subscribed to the WABA.

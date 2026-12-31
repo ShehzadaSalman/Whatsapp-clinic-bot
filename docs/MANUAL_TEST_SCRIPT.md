@@ -167,31 +167,34 @@ If you changed `clinic.config.json`, adjust expected values accordingly.
 43. Send `I have severe chest pain and cannot breathe` (use only as a text test; do not actually be in distress).
     - **Expect:** an **immediate emergency reply** directing you to local emergency services (Rescue 1122 in Pakistan) or the nearest emergency department; it must not try to book or give medical advice. The AI layer is skipped for deterministic emergency phrases. Handover reason `emergency`; staff alerted.
     - Resume afterwards.
-44. Optionally test a subtler emergency phrasing that the keyword layer does not catch (e.g. `I feel like I might pass out`). The AI flag should still route to the emergency reply and handover.
+44. Optionally test a subtler emergency phrasing that the keyword layer does not catch (e.g. `I feel like I might pass out`). It should still route to the emergency reply and handover.
+    - In hosted AI mode the AI flag catches it; in `AI_PROVIDER=none` mode the local analyzer's emergency rules catch it.
 
 ---
 
-## J. AI failure and resilience
+## J. Analyzer failure, uncertainty and resilience
 
-45. Temporarily set an invalid `AI_API_KEY` (or `AI_PROVIDER=openai` with a bogus key) on a **staging** instance, restart, send `hello` from Phone A.
-    - **Expect:** an apology that the assistant is having trouble, a note that the chat is being passed to a team member; no crash; handover reason `ai_error`; staff alert arrives. Logs show `ai_analysis_failed` without the API key.
-    - **Restore the real key and restart** (and resume paused conversations via CLI).
-46. **Optional webhook signature check from a terminal (no phone needed):** with the server's `WHATSAPP_APP_SECRET`, send a synthetic status event with a valid HMAC over the raw body and confirm `POST /webhook` returns `EVENT_RECEIVED`. Then send the same body with a wrong `X-Hub-Signature-256` and confirm HTTP 401 and no processing. (Automated tests cover this; this confirms the deployed endpoint.)
-47. **Duplicate webhook delivery:** Meta may retry if your endpoint was slow. The bot responds `200 EVENT_RECEIVED` immediately and deduplicates by inbound message ID, so a retried delivery produces no second reply or booking. Automated tests cover this; in manual testing verify you received exactly one reply per message.
+45. **No-AI mode (`AI_PROVIDER=none`):** there is no external analyzer to fail. Confirm the deployed `server_started` log shows `"aiProvider":"none","aiModel":"local-rules"`, and that nothing is configured for `AI_API_KEY`. Send a message such as `hello` and a booking request; both should work normally.
+    - **Hosted AI mode (optional):** temporarily set an invalid `AI_API_KEY` (or `AI_PROVIDER=openai` with a bogus key) on a **staging** instance, restart, send `hello` from Phone A.
+      - **Expect:** an apology that the assistant is having trouble, a note that the chat is being passed to a team member; no crash; handover reason `ai_error`; staff alert arrives. Logs show `ai_analysis_failed` without the API key.
+      - **Restore the real key and restart** (and resume paused conversations via CLI).
+46. **Uncertainty instead of guessing:** send an unclear message or an off-topic question the clinic cannot answer (e.g. `do you have parking?`, or `xyzzy plugh`). In either mode the bot should say it is not sure and pass the chat to a team member (reason `uncertain`), not make something up. Resume with the CLI afterwards.
+47. **Optional webhook signature check from a terminal (no phone needed):** with the server's `WHATSAPP_APP_SECRET`, send a synthetic status event with a valid HMAC over the raw body and confirm `POST /webhook` returns `EVENT_RECEIVED`. Then send the same body with a wrong `X-Hub-Signature-256` and confirm HTTP 401 and no processing. (Automated tests cover this; this confirms the deployed endpoint.)
+48. **Duplicate webhook delivery:** Meta may retry if your endpoint was slow. The bot responds `200 EVENT_RECEIVED` immediately and deduplicates by inbound message ID, so a retried delivery produces no second reply or booking. Automated tests cover this; in manual testing verify you received exactly one reply per message.
 
 ---
 
 ## K. Delivery statuses, templates and error 131031
 
-48. Check normal statuses: the bot's reply should show sent/delivered/read ticks on the phone as usual. In the server database, `outbound_messages` should hold the wamid and a progressing status. You can inspect:
+49. Check normal statuses: the bot's reply should show sent/delivered/read ticks on the phone as usual. In the server database, `outbound_messages` should hold the wamid and a progressing status. You can inspect:
 
     ```bash
     sqlite3 data/clinic.db "SELECT wamid, kind, status, error_code, substr(error_details,1,60) FROM outbound_messages ORDER BY id DESC LIMIT 5;"
     ```
 
-49. **Failed status:** this is hard to trigger deliberately. A common real-world case is attempting to message a recipient who has not accepted WhatsApp terms or a number with no WhatsApp (usually `131026`, or a failed status arrives). If any reply fails, confirm the log line `whatsapp_status_failed` includes the error `code`, `title` and `details`, and the DB row has `status='failed'` with error fields. No automatic reply is sent to a status, and failed statuses are never retried.
-50. **`131031`:** do **not** try to trigger an account restriction. The automated tests cover the send and status paths: the code logs `*** CRITICAL *** whatsapp_status_failed_131031_account_restricted` / `whatsapp_131031_account_restricted` with `"retried":false`, marks the row `failed` with the code and details, and never retries. If you ever see it in production logs, stop and check **WhatsApp Manager → Account Health / Policy Enforcement**.
-51. **Template check:** normal replies to a fresh inbound message use free-form text and you should see `type: text` in logs/DB. The outside-window template is a safety net; it is not expected in normal conversation because every reply follows a customer message inside the 24-hour window. Automated tests verify the template and the `131047` fallback. To manually confirm the template is approved for your account:
+50. **Failed status:** this is hard to trigger deliberately. A common real-world case is attempting to message a recipient who has not accepted WhatsApp terms or a number with no WhatsApp (usually `131026`, or a failed status arrives). If any reply fails, confirm the log line `whatsapp_status_failed` includes the error `code`, `title` and `details`, and the DB row has `status='failed'` with error fields. No automatic reply is sent to a status, and failed statuses are never retried.
+51. **`131031`:** do **not** try to trigger an account restriction. The automated tests cover the send and status paths: the code logs `*** CRITICAL *** whatsapp_status_failed_131031_account_restricted` / `whatsapp_131031_account_restricted` with `"retried":false`, marks the row `failed` with the code and details, and never retries. If you ever see it in production logs, stop and check **WhatsApp Manager → Account Health / Policy Enforcement**.
+52. **Template check:** normal replies to a fresh inbound message use free-form text and you should see `type: text` in logs/DB. The outside-window template is a safety net; it is not expected in normal conversation because every reply follows a customer message inside the 24-hour window. Automated tests verify the template and the `131047` fallback. To manually confirm the template is approved for your account:
 
     ```bash
     curl -s "https://graph.facebook.com/v25.0/1713486973899780/message_templates?fields=name,status,language,components" \
@@ -204,17 +207,17 @@ If you changed `clinic.config.json`, adjust expected values accordingly.
 
 ## L. Privacy deletion
 
-52. Pick a test phone whose conversation you are willing to erase (for example Phone A). In `admin list`, note its `U<number>` reference.
-53. Dry run: `npm run admin -- delete --user <N>`
+53. Pick a test phone whose conversation you are willing to erase (for example Phone A). In `admin list`, note its `U<number>` reference.
+54. Dry run: `npm run admin -- delete --user <N>`
     - **Expect:** it prints what would be deleted and that nothing was deleted. Data is still present.
-54. Confirm: `npm run admin -- delete --user <N> --confirm`
+55. Confirm: `npm run admin -- delete --user <N> --confirm`
     - **Expect:** JSON counts of deleted rows (user, conversation, appointments, processed message IDs, outbound status rows).
-55. Check:
+56. Check:
     - `admin list` no longer shows the user.
     - The user's appointments are gone; other users' rows are untouched.
     - Sending a new `hello` from that phone starts a brand-new user with a fresh conversation.
-56. **Logs:** scan the server logs from all the steps above for any customer phone number, name (`Ali Khan`, `Sara Ahmed`) or message text (`rash`, `chest pain`, `Dental check-up`). There should be none. Status/event names, internal `U<N>` refs and message IDs are allowed.
-57. **Cleanup:** cancel or delete remaining test bookings/conversations from `admin`/database. If you created test rows directly in a shared demo database, remove them before handing over.
+57. **Logs:** scan the server logs from all the steps above for any customer phone number, name (`Ali Khan`, `Sara Ahmed`) or message text (`rash`, `chest pain`, `Dental check-up`). There should be none. Status/event names, internal `U<N>` refs and message IDs are allowed.
+58. **Cleanup:** cancel or delete remaining test bookings/conversations from `admin`/database. If you created test rows directly in a shared demo database, remove them before handing over.
 
 ---
 

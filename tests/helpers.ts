@@ -169,6 +169,8 @@ export function makeConfig(
 
 export interface HarnessOptions {
   ai?: FakeAi;
+  /** Use a different analyzer for the engine while keeping the fake queue for other tests (e.g. LocalAiClient). */
+  engineAi?: AiClient;
   staffWhatsappNumber?: string | null;
   staffWebhookUrl?: string | null;
   maxRetries?: number;
@@ -217,7 +219,7 @@ export class Harness {
     });
     this.engine = new ConversationEngine({
       db: this.db,
-      ai: this.ai,
+      ai: options.engineAi ?? this.ai,
       clinic: this.config.clinic,
       logger: this.logger,
     });
@@ -268,7 +270,7 @@ export class Harness {
 
   async text(
     text: string,
-    aiResponse: AiResponse,
+    aiResponse?: AiResponse,
     options: { from?: string | null; bsuid?: string | null; parentBsuid?: string | null; id?: string } = {},
   ): Promise<{ message: WebhookMessage; payload: WebhookPayload }> {
     const from = options.from === undefined ? this.defaultFrom : options.from;

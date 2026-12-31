@@ -2,7 +2,7 @@ export type Language = 'en' | 'ur' | 'roman_ur';
 
 export const LANGUAGES: readonly Language[] = ['en', 'ur', 'roman_ur'];
 
-export type AiProviderName = 'openai' | 'anthropic' | 'gemini';
+export type AiProviderName = 'openai' | 'anthropic' | 'gemini' | 'none';
 
 export type AppointmentStatus = 'booked' | 'cancelled';
 
