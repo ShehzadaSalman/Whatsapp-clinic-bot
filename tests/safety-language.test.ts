@@ -29,6 +29,7 @@ describe('language handling, safety, handover and privacy', () => {
       intent: 'book',
       language: 'roman_ur',
       name: 'Ali Khan',
+      service: 'Dental check-up and cleaning',
       reason: 'Dental check-up',
       date: '2026-01-06',
       time: '10:00',
@@ -185,6 +186,7 @@ describe('language handling, safety, handover and privacy', () => {
     await h.text('Book Ali Khan for a dental check-up tomorrow at 10am', {
       intent: 'book',
       name: 'Ali Khan',
+      service: 'Dental check-up and cleaning',
       reason: 'Dental check-up',
       date: '2026-01-06',
       time: '10:00',

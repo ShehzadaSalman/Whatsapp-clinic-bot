@@ -19,6 +19,7 @@ It greets patients, answers only from clinic data, books / reschedules / cancels
 - Customer identity by phone `wa_id`/`from` **and/or** business-scoped `user_id`/`from_user_id` (BSUID), including BSUID-only customers with no phone number. Sends use `to` when a phone exists and `recipient` otherwise.
 - 24-hour customer service window enforcement: free-form replies only inside it, approved template fallback outside it (and when Meta rejects a send with `131047`).
 - Bounded exponential-backoff retries for documented temporary WhatsApp send errors; permanent errors and `131031` are not retried.
+- Hybrid chat: predefined options at every step (name, service, date, time, reason, confirmation), a Back option on each of them, and typed messages accepted throughout.
 - Booking, rescheduling, cancellation, multiple-appointment selection, free-slot offering, and DB-level double-booking protection.
 - Human handover that pauses auto-replies until staff explicitly resume the chat, with staff notification through a webhook and/or WhatsApp alert.
 - Emergency and medical-advice safety paths, AI-failure handover, unsupported-media reply asking for text.
@@ -26,7 +27,7 @@ It greets patients, answers only from clinic data, books / reschedules / cancels
 - Admin CLI for listing conversations, clearing a pause, and per-person privacy deletion.
 - Automatic deletion of chat data after 30 days (configurable); appointments are kept.
 - Works with **no AI provider** (built-in rule-based analyzer for English, Roman Urdu and Urdu) or with a swappable hosted model (OpenAI / Anthropic / Gemini).
-- 109 automated tests covering the required behaviours, using fake AI/WhatsApp/staff transports (no network needed).
+- 160 automated tests covering the required behaviours, using fake AI/WhatsApp/staff transports (no network needed).
 
 ---
 
@@ -61,7 +62,7 @@ cp .env.example .env
 # Open .env in your editor and fill the blank secrets yourself.
 # Never paste secrets into chat, tickets, screenshots or commits.
 
-npm test           # 109 tests, no network (no AI key needed either)
+npm test           # 160 tests, no network (no AI key needed either)
 npm run typecheck
 npm run dev        # http://localhost:3000
 ```
@@ -124,7 +125,7 @@ Copy [`.env.example`](.env.example) to `.env`. Required values are blank on purp
 | `AI_PROVIDER` | `none`, `openai`, `anthropic`, `gemini` (code default when unset: `openai`; `.env.example` sets `none`) | `none` runs the built-in rule-based analyzer (`src/local-ai.ts`, reported model `local-rules`) with **no** API key and no external requests. The others call the vendor over raw HTTP (OpenAI Chat Completions, Anthropic Messages, Gemini `generateContent`); no vendor SDK is required. |
 | `AI_ENABLED` | `true` (default) / `false` | `false` is a shorthand for `AI_PROVIDER=none` when `AI_PROVIDER` is not set. |
 | `AI_API_KEY` | Required for `openai` / `anthropic` / `gemini` | Not needed (and ignored) for `none`. |
-| `AI_MODEL` | `gpt-4.1-mini` / `claude-sonnet-4-5` / `gemini-2.5-flash` | Override with any model your provider account can use. |
+| `AI_MODEL` | `gpt-4.1-mini` / `claude-sonnet-5-6` / `gemini-2.5-flash` | Override with any model your provider account can use. |
 | `AI_BASE_URL` | Provider default | Override only for a compatible gateway/proxy. OpenAI default `https://api.openai.com/v1`; Anthropic `https://api.anthropic.com`; Gemini `https://generativelanguage.googleapis.com` (no trailing slash). |
 
 #### No-AI mode (`AI_PROVIDER=none`)
@@ -135,10 +136,10 @@ The local analyzer is deliberately conservative:
 
 - **Deterministic rules, all three languages.** Roman Urdu and Urdu-script dates/times (`kal`, `parson`, `subah/shaam`, `10 baje`, `کل صبح 10 بجے`), English dates/times (`tomorrow 3pm`, `07/01 at 4pm`, `Friday 11am`), explicit names (`my name is …`, `mera naam …`, `میرا نام …`, `book for my son Ali`), reasons (`fever`, `bukhar`, `بخار`, `dental checkup`), yes/no and cancel-negation phrases (`don't cancel`, `cancel nahi karna`), numbered/ordinal choices (`1`, `the second one`, `do wala`).
 - **Only bookable slots are offered** by the engine, never by the analyzer. A plain `4pm` reply, an out-of-hours time, or a time on Sunday goes through the same validation and free-slot offering as in AI mode.
-- **Conservative fallback.** If the analyzer is not confident (an unexpected question in the middle of booking, an unclear message, an existing-appointment query it cannot answer), it returns a handover instead of guessing, and the engine passes the chat to staff.
+- **Conservative fallback.** If the analyzer is not confident it leaves the fields empty. The engine then asks the same question again, and offers a human after two failed attempts in a row. A question the clinic facts do not cover is never stored as a name or reason.
 - **Safety first.** Emergency, medical-advice, human-request and out-of-scope checks are deterministic regex rules and run before anything else, identically in both modes.
 
-Limitations of no-AI mode: it understands the phrasings its rules cover. Free-form messages with unusual wording, heavy spelling mistakes, or mixed scripts may fall back to handover (never to a wrong booking). If you need broader natural-language coverage, set a hosted provider and key — the rest of the bot behaves the same.
+Limitations of no-AI mode: it understands the phrasings its rules cover. Free-form messages with unusual wording, heavy spelling mistakes, or mixed scripts may be asked again or offered a human. If you need broader natural-language coverage, set a hosted provider and key — the rest of the bot behaves the same.
 
 ### Staff handover notifications
 
@@ -200,20 +201,48 @@ Meta POST /webhook
       → statuses: record only (never reply, never retry)
       → messages: identity (wa_id and/or BSUID) → dedupe by message ID
           → human mode? ignore
-          → text? ConversationEngine : ask for text
+          → tap?  ConversationEngine.handleTap (by option ID, no analyzer)
+          → text? ConversationEngine.handleText (analyzer fills fields)
+          → anything else: ask for text
           → send replies (text inside 24h window, template outside)
           → handover result? pause conversation, then notify staff
 ```
 
-**The analyzer (hosted model or built-in local rules) is only the language-understanding layer.** It classifies the message and extracts fields (name, reason, clinic-local date/time, menu choice, FAQ topic, handover/emergency flags). **All customer-facing replies, clinic facts, slot lists, confirmations and booking writes are generated and validated by application code.** Any model `reply` field is ignored, so nothing can invent a price, doctor, hour or availability.
+**The analyzer (hosted model or built-in local rules) is only the language-understanding layer.** It classifies the message and extracts fields (name, service, reason, clinic-local date/time, menu choice, FAQ topic, handover/emergency flags). **All customer-facing replies, clinic facts, slot lists, confirmations and booking writes are generated and validated by application code.** Any model `reply` field is ignored, so nothing can invent a price, doctor, hour or availability.
 
-**Booking:** collects name → short visit reason → preferred date/time. Dates/times are validated against the configured schedule and future time, and checked against booked slots. If the requested slot is not free, the bot lists only free slots from that date or the next available days. It repeats the full summary and saves only when the customer clearly confirms (`yes`, `haan`, `ji`, `theek hai`, etc.). A new detail given during confirmation forces a fresh summary.
+**Booking:** needs name, service, date, time and reason, in that order. The bot skips whatever the customer already gave and asks for one missing field at a time. Dates and times are checked in code against the schedule, the current time and booked slots as soon as they are given; if one is not free, the bot lists only free slots from that day or the next day with space. It shows a full summary and saves only after the customer taps **Yes** or types a clear confirmation (`yes`, `haan`, `ji`, `theek hai`, etc.). A changed detail forces a new summary.
+
+**Menus:** the main menu has three buttons.
+
+- **Book appointment** starts a booking.
+- **My appointments** lists upcoming appointments, with Reschedule and Cancel.
+- **Help & info** lists hours, prices, services, doctors, address, appointment length and **Talk to a person**.
+
+**Options at each booking step:** every step can be answered by tapping.
+
+- **Name:** the customer's WhatsApp profile name and names from earlier bookings, plus "Another name" to type one. A customer with neither is asked to type a name.
+- **Service:** `services` in `clinic.config.json`.
+- **Date:** days with free slots in the next 30 days.
+- **Time:** free slots on that day.
+- **Reason:** `reasons` in `clinic.config.json` (text in all three languages), plus "Other reason" to type one. Remove `reasons` to always ask for a typed reason.
+
+**Back:** goes back one page of a long list, then one question at a time, keeping the other answers. From the first question it returns to the menu. Typing `back`, `0` or `wapas` does the same, and `menu` returns to the main menu from anywhere. Leaving for a menu discards an unfinished request; saved appointments are not affected.
+
+**Option IDs:** taps carry an ID (`menu:book`, `info:hours`, `service:tooth-extraction`, `date:2026-01-06`, `slot:<UTC ms>`, `appointment:<id>`, `confirm:yes:<token>`, `more:time:1`, `back:time`, `human:yes`) and are handled by that ID only. The confirm token is a hash of the summary, so a button on an old summary cannot confirm details that have changed. WhatsApp allows ten list rows, so longer lists show eight options plus "More options" and Back. Options are also numbered in the message text; typing an option's number or title is the same as tapping it.
+
+**Saved chat state:** the `conversations` row holds the flow (intent, name, service, date, time, reason, offered options), the last question asked, the number of failed attempts in a row, and the WhatsApp profile name used as a suggestion.
+
+**Questions during a booking:** the bot sends the answer from clinic facts, then repeats the open question. If the clinic facts do not cover it, the bot says so and continues.
+
+**Not understood:** the first time, the bot asks again. After two in a row it offers **Talk to a person** or **Keep going**; the booking so far is kept and the chat is only handed over if the customer accepts.
+
+**Hosted AI output:** OpenAI, Anthropic and Gemini are sent one strict JSON schema (`analysisSchema` in `src/ai.ts`) in which every field is required and nullable, so unknown values come back as `null`. Code then drops any name the customer did not write and any service not in `clinic.config.json`. A gateway set through `AI_BASE_URL` must support JSON-schema output.
 
 **Double-booking:** SQLite has a partial unique index on `appointments(starts_at) WHERE status = 'booked'`. Application checks are user-friendly; the index is the final guard, including a race where someone takes an offered slot before the customer picks it. Cancelled rows free the slot.
 
-**Reschedule / cancel:** finds the customer's upcoming booked appointments. One appointment goes straight to the next step; several produce a numbered list. Reschedule keeps the existing name/reason and asks for a new time; cancel asks for explicit confirmation.
+**Reschedule / cancel:** finds the customer's upcoming booked appointments. One appointment goes straight to the next step; several produce a list to choose from. Reschedule keeps the existing name, service and reason and asks for a new date and time; cancel asks for explicit confirmation.
 
-**Handover:** explicit human request, medical-advice question, out-of-scope question, uncertainty, emergency, or AI failure. The chat is switched to `human` mode and the active flow is cleared before notifying staff. Inbound messages are still deduped and recorded, but no AI call and no auto-reply happens until staff run `resume`.
+**Handover:** explicit human request, medical-advice question, out-of-scope request, a question outside the clinic facts when no booking is in progress, an accepted offer of a human after two failed attempts, emergency, or AI failure. The chat is switched to `human` mode and the active flow is cleared before notifying staff. Inbound messages are still deduped and recorded, but no AI call and no auto-reply happens until staff run `resume`.
 
 **Safety:** emergency phrases are checked deterministically before the AI call (English, Roman Urdu and Urdu patterns), then again from the AI flag. Emergencies get a message directing the person to local emergency services (Rescue 1122 in Pakistan) and are handed to staff. Diagnosis/medicine/dosage/test-interpretation requests are refused and handed over.
 
@@ -265,6 +294,7 @@ clinic-receptionist-bot/
     ├── retry.test.ts            # Temporary retries, backoff limit, no retry for 131031/permanent
     ├── messaging-window.test.ts # 24h window, template fallback, 131047 fallback, staff alerts
     ├── booking.test.ts          # Booking, explicit yes, changes, double-booking, reschedule, cancel
+    ├── hybrid.test.ts           # Buttons, lists, one-message booking, mid-booking questions, changes, human offer, JSON schema
     ├── retention.test.ts        # 30-day chat purge, appointments kept, startup job, config
     ├── safety-language.test.ts  # Languages, grounded FAQ, handover, pause/resume, emergency, privacy
     └── local-ai.test.ts         # No-AI analyzer unit tests + full conversations with no external provider
@@ -319,7 +349,7 @@ The server purges expired chat data at startup and every 6 hours. The period is 
 | Data | When it is deleted |
 | --- | --- |
 | Inbound message IDs, outbound delivery statuses | When the record itself is older than the period, even if the customer is still active. |
-| Conversation (language, unfinished booking flow, handover state) | After the customer has been inactive for the period. |
+| Conversation (language, WhatsApp profile name, unfinished booking flow, handover state) | After the customer has been inactive for the period. |
 | Contact (phone/BSUID) | With the conversation, but only if the customer has no appointments. |
 | Appointments, including past and cancelled ones | Never automatically. Use the per-person delete above. |
 
@@ -334,7 +364,7 @@ Deletion is permanent. Each run logs `retention_purge_completed` with counts onl
 ```bash
 npm test
 # Test Files  8 passed (8)
-#      Tests  109 passed (109)
+#      Tests  160 passed (160)
 ```
 
 | Test file | What it proves |
@@ -347,6 +377,7 @@ npm test
 | `safety-language.test.ts` | Roman Urdu and Urdu replies + language persistence; FAQ grounded in config while ignoring AI-drafted reply; medical advice refused and handed over; pause blocks AI/replies; resume via staff; explicit human handover; out-of-scope handover; deterministic emergency before AI; AI-flagged emergency; AI failure handover; logs contain no phone/content; deletion removes one person's rows and leaves another's. |
 | `retention.test.ts` | Chat data deleted at exactly 30 days; appointments and their contact never deleted; active and staff-paused chats kept while old message records go; old unowned status rows removed; startup run logs no identifiers; failures do not crash; `DATA_RETENTION_DAYS` validation. |
 | `local-ai.test.ts` | `AI_PROVIDER=none` needs no `AI_API_KEY` (hosted providers still do); language detection, FAQ topics, emergencies, medical-advice/human/out-of-scope/uncertain handover; date/time parsing across English/Roman Urdu/Urdu; strict name and reason extraction; yes/no and negated-cancel handling; numbered/ordinal choices; unknown questions hand over instead of being stored. End-to-end with `LocalAiClient` and no external provider: step-by-step booking with explicit yes, Roman Urdu and Urdu bookings, grounded FAQs, double-booking prevention, reschedule, cancel/keep, handover + pause + resume, emergency. |
+| `hybrid.test.ts` | On the built-in rules: all details in one message, a question asked instead of a name, a changed time, an unavailable slot, tapping through a booking, going back from every step, submenus, stale and repeated taps, human offer after two failed attempts. Also JSON schema sent to each provider, WhatsApp limits, and upgrade of an existing database. |
 
 Tests use fake AI responses (or the real `LocalAiClient`) plus the real engine, an in-memory SQLite database, and a fake `fetch` for the WhatsApp Graph API and staff webhook. They make no external requests and need no secrets.
 
@@ -392,7 +423,7 @@ Follow **[docs/MANUAL_TEST_SCRIPT.md](docs/MANUAL_TEST_SCRIPT.md)**. It covers g
 - SQLite plus an in-process processing queue means **one application instance**. Multiple replicas would need a shared database and queue; do not scale horizontally on this design.
 - Only inbound `text` messages are processed; all other types get the "please send text" reply. Button/list replies are not interpreted.
 - In hosted AI modes (`openai` / `anthropic` / `gemini`), the provider receives the customer's message text and clinic facts for classification. The app does not log that text, but the provider's data-handling terms apply. In no-AI mode (`AI_PROVIDER=none`) message text never leaves the server.
-- Classification quality depends on the configured mode: the hosted model handles broader natural language; the local rules cover common English/Roman Urdu/Urdu phrasings and hand over when unsure. Misclassifications are handled safely at confirmation (fresh summary / no save) and uncertain cases hand over, but review logs and try the manual script before go-live.
+- Classification quality depends on the configured mode: the hosted model handles broader natural language; the local rules cover common English/Roman Urdu/Urdu phrasings and ask again, then offer a human, when unsure. Misclassifications are handled safely at confirmation (fresh summary / no save), but review logs and try the manual script before go-live.
 - `reply` text from a hosted model is intentionally ignored. Answers come from fixed templates and `clinic.config.json`.
 - No admin web UI, no payment processing, and no template-management API. Use the CLI and WhatsApp Manager.
 - No credentials or `.env` are shipped; generate your own System User token, app secret and verify token.

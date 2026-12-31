@@ -81,12 +81,6 @@ export function theoreticalSlotsForDate(date: string, clinic: Clinic): number[] 
   return slots;
 }
 
-/** True only when the instant is a real, schedule-aligned clinic slot. */
-export function isValidSlotInstant(ms: number, clinic: Clinic): boolean {
-  const { date } = localParts(ms, clinic.timezone);
-  return theoreticalSlotsForDate(date, clinic).includes(ms);
-}
-
 export function formatSlot(ms: number, timezone: string): string {
   return DateTime.fromMillis(ms, { zone: timezone }).setLocale('en-GB').toFormat('ccc d LLL, h:mm a');
 }

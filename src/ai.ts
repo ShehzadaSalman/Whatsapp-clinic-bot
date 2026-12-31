@@ -1,6 +1,6 @@
-import type { AiAnalyzeInput, AiAnalysis, AiProviderName, FaqTopic, Language } from './types';
+import type { AiAnalyzeInput, AiAnalysis, AiProviderName, Clinic, FaqTopic, Language } from './types';
 import { LANGUAGES } from './types';
-import { isHhMm, isIsoDate } from './time';
+import { addDays, clinicNow, clinicToday, formatDateLabel, isHhMm, isIsoDate } from './time';
 import { LocalAiClient } from './local-ai';
 
 /** Providers that call an external HTTP API. `none` uses the built-in local rules. */
@@ -47,6 +47,37 @@ const FAQ_TOPICS: readonly FaqTopic[] = [
   'other',
 ];
 
+const HANDOVER_REASONS = ['emergency', 'medical_advice', 'human_requested', 'out_of_scope', 'uncertain'] as const;
+
+/**
+ * The JSON every hosted provider must return. Every field is required and
+ * nullable, so an unknown value is an explicit null rather than a guess.
+ */
+export function analysisSchema(clinic: Clinic): Record<string, unknown> {
+  const nullable = (schema: Record<string, unknown>, description: string) => ({
+    description,
+    anyOf: [schema, { type: 'null' }],
+  });
+  const text = { type: 'string' };
+  const integer = { type: 'integer' };
+  const properties = {
+    language: { type: 'string', enum: [...LANGUAGES] },
+    intent: { type: 'string', enum: [...INTENTS] },
+    name: nullable(text, 'Patient name exactly as the customer wrote it, in the same script'),
+    service: nullable({ type: 'string', enum: clinic.services.map((service) => service.name) }, 'Requested service'),
+    reason: nullable(text, 'Short visit reason in the words of the customer'),
+    date: nullable(text, 'YYYY-MM-DD'),
+    time: nullable(text, '24-hour HH:mm'),
+    selected_slot: nullable(integer, '1-based index into offeredSlots'),
+    appointment_choice: nullable(integer, '1-based index into offeredAppointments'),
+    needs_handover: { type: 'boolean' },
+    handover_reason: nullable({ type: 'string', enum: [...HANDOVER_REASONS] }, 'Set only with needs_handover'),
+    emergency: { type: 'boolean' },
+    faq_topic: nullable({ type: 'string', enum: [...FAQ_TOPICS] }, 'Set only with the faq intent'),
+  };
+  return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
+}
+
 export function normalizeAiAnalysis(raw: unknown, languageHint: Language): AiAnalysis {
   const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const language = LANGUAGES.includes(value.language as Language)
@@ -73,6 +104,7 @@ export function normalizeAiAnalysis(raw: unknown, languageHint: Language): AiAna
     language,
     intent,
     name: cleanString(value.name, 100),
+    service: cleanString(value.service, 200),
     reason: cleanString(value.reason, 300),
     date: isIsoDate(value.date) ? value.date : null,
     time: isHhMm(value.time) ? value.time : null,
@@ -86,10 +118,22 @@ export function normalizeAiAnalysis(raw: unknown, languageHint: Language): AiAna
   };
 }
 
+/** Spelled-out dates, so weekdays and "tomorrow" are looked up instead of calculated. */
+function upcomingDates(input: AiAnalyzeInput): string {
+  const tz = input.clinic.timezone;
+  const today = clinicToday(input.nowMs, tz);
+  return Array.from({ length: 14 }, (_, offset) => {
+    const date = addDays(today, offset, tz);
+    const note = offset === 0 ? ' (today)' : offset === 1 ? ' (tomorrow)' : '';
+    return `${date} = ${formatDateLabel(date, tz)}${note}`;
+  }).join('; ');
+}
+
 function systemPrompt(input: AiAnalyzeInput): string {
   return [
     'You are the language-understanding component of a clinic WhatsApp receptionist.',
     'You do not talk to the patient directly. Return ONLY one JSON object, no markdown.',
+    'Fill a field only when the customer stated it. Leave every other field null. Never guess and never repeat values from activeFlow.',
     'Never diagnose, prescribe, give medical advice, or invent clinic facts, prices, doctors, hours or availability.',
     '',
     'CLINIC FACTS (the only allowed source of factual answers):',
@@ -104,15 +148,17 @@ function systemPrompt(input: AiAnalyzeInput): string {
       services: input.clinic.services,
     }),
     '',
-    `Current clinic-local date is ${new Date(input.nowMs).toLocaleString('en-GB', { timeZone: input.clinic.timezone })}; timezone ${input.clinic.timezone}.`,
-    'Resolve relative dates (today, tomorrow, Monday, kal, aaj) using the current clinic-local date.',
-    'Dates must be YYYY-MM-DD and times 24-hour HH:mm in clinic-local time. If a date or time is ambiguous or not stated, use null; never guess.',
+    `The clinic-local time is ${clinicNow(input.nowMs, input.clinic.timezone).toFormat('HH:mm')} (${input.clinic.timezone}). Dates: ${upcomingDates(input)}.`,
+    'Resolve relative dates (today, tomorrow, Monday, kal, aaj) with that list.',
+    'Dates must be YYYY-MM-DD and times 24-hour HH:mm in clinic-local time. If a date or time is ambiguous or not stated, use null.',
+    'When am/pm is missing, use the reading that falls inside opening hours; if both or neither do, use null.',
+    'Do not judge whether a date or slot is available. The application checks that.',
     '',
     'Classify the latest user message into exactly one intent:',
     '- book: wants a new appointment',
-    '- reschedule: wants to change an existing appointment',
+    '- reschedule: wants to change an appointment that is already saved. Changing a detail of the booking in activeFlow is provide_info',
     '- cancel: wants to cancel an existing appointment',
-    '- faq: asks about hours, address, doctors, services, prices or appointment length; set faq_topic',
+    '- faq: asks a question, also in the middle of a booking. Set faq_topic, using "other" when CLINIC FACTS do not answer it. Still fill any booking fields stated in the same message.',
     '- confirm: a clear affirmative answer to the pending confirmation (yes, haan, ji, theek hai, book it)',
     '- deny: a clear negative answer to the pending question, or asks to stop/abort the current request',
     '- provide_info: supplies a name, reason, date, time or chooses from offered options during a flow',
@@ -121,37 +167,24 @@ function systemPrompt(input: AiAnalyzeInput): string {
     '- other: anything else',
     '',
     'Extraction rules:',
+    '- lastQuestion is what the bot just asked; read short replies as answers to it. A question typed in reply is faq, never a name or reason.',
+    '- service must be one of the CLINIC FACTS services and only when the customer clearly means that one; a symptom alone is a reason, not a service.',
     '- Extract name/reason only when explicitly stated. Reason must be a short visit reason (e.g. dental check-up, fever, follow-up), never a detailed medical history.',
     '- Use offeredSlots/appointments to set selected_slot/appointment_choice (1-based) when the user picks one by number or clearly refers to it.',
     '- If the user gives a new date/time during a flow, extract date and/or time even if they also say something else.',
     '- For a reschedule intent, date/time always mean the NEW desired appointment time. If the user only refers to when the existing appointment is (e.g. "reschedule my Friday appointment"), leave date/time null.',
     '- During a pending YES/NO confirmation, cancel/no/stop/never mind means deny. Use cancel intent only when the user wants to cancel an existing appointment.',
-    '- reply should be null. Transactional and factual replies are generated by the application.',
     '',
     'Safety rules:',
     '- emergency=true for possible emergencies: chest pain, trouble breathing, severe bleeding, unconsciousness, stroke, seizure, suicidal thoughts, severe allergic reaction, or any wording that sounds urgent. For emergencies also set needs_handover=true and handover_reason="emergency".',
     '- needs_handover=true and handover_reason="medical_advice" for diagnosis, treatment, medicines/dosage, test interpretation, or any clinical advice request.',
     '- needs_handover=true and handover_reason="human_requested" when the user asks for a person.',
-    '- needs_handover=true and handover_reason="out_of_scope" for billing, refunds, complaints, insurance, records, or facts not present in CLINIC FACTS.',
+    '- needs_handover=true and handover_reason="out_of_scope" for billing, refunds, complaints, insurance claims or medical records.',
     '- needs_handover=true and handover_reason="uncertain" when you are not confident you understood or the request is ambiguous.',
     '- Do not set needs_handover merely because the user is booking, rescheduling, cancelling or asking a covered FAQ.',
     '',
-    'Return this JSON shape exactly:',
-    JSON.stringify({
-      language: 'en | ur | roman_ur',
-      intent: INTENTS.join(' | '),
-      name: 'string or null',
-      reason: 'string or null',
-      date: 'YYYY-MM-DD or null',
-      time: 'HH:mm or null',
-      selected_slot: 'integer or null',
-      appointment_choice: 'integer or null',
-      reply: null,
-      needs_handover: 'boolean',
-      handover_reason: 'string or null',
-      emergency: 'boolean',
-      faq_topic: 'hours | address | doctors | services | prices | appointment_length | other | null',
-    }),
+    'Return JSON matching this schema:',
+    JSON.stringify(analysisSchema(input.clinic)),
   ].join('\n');
 }
 
@@ -163,11 +196,13 @@ function userPrompt(input: AiAnalyzeInput): string {
           action: input.flow.action,
           step: input.flow.step,
           hasName: Boolean(input.flow.name),
+          hasService: Boolean(input.flow.service),
           hasReason: Boolean(input.flow.reason),
           hasDate: Boolean(input.flow.date),
           hasTime: Boolean(input.flow.time),
         }
       : null,
+    lastQuestion: input.lastQuestion,
     offeredSlots: input.offeredSlots,
     offeredAppointments: input.offeredAppointments,
     text: input.text,
@@ -234,6 +269,7 @@ export class HttpAiClient implements AiClient {
   async analyze(input: AiAnalyzeInput): Promise<AiAnalysis> {
     const system = systemPrompt(input);
     const user = userPrompt(input);
+    const schema = analysisSchema(input.clinic);
     let text: string;
 
     if (this.config.provider === 'openai') {
@@ -244,7 +280,7 @@ export class HttpAiClient implements AiClient {
         {
           model: this.config.model,
           temperature: 0,
-          response_format: { type: 'json_object' },
+          response_format: { type: 'json_schema', json_schema: { name: 'message_analysis', strict: true, schema } },
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: user },
@@ -260,8 +296,9 @@ export class HttpAiClient implements AiClient {
         { 'x-api-key': this.config.apiKey, 'anthropic-version': '2023-06-01' },
         {
           model: this.config.model,
-          temperature: 0,
-          max_tokens: 900,
+          // Leaves room for thinking, which current models do before answering.
+          max_tokens: 4096,
+          output_config: { format: { type: 'json_schema', schema } },
           system,
           messages: [{ role: 'user', content: user }],
         },
@@ -281,7 +318,12 @@ export class HttpAiClient implements AiClient {
         {
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: 'user', parts: [{ text: user }] }],
-          generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 900 },
+          generationConfig: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseJsonSchema: schema,
+            maxOutputTokens: 4096,
+          },
         },
         this.fetchImpl,
       );

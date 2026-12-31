@@ -28,6 +28,7 @@ export type AiResponse =
 const BASE_ANALYSIS: Omit<AiAnalysis, 'language'> = {
   intent: 'other',
   name: null,
+  service: null,
   reason: null,
   date: null,
   time: null,
@@ -292,6 +293,35 @@ export class Harness {
     return { message, payload };
   }
 
+  /** Simulates a tap on a reply button or list row, as Meta delivers it. */
+  async tap(id: string, title = 'ignored title', options: { from?: string } = {}): Promise<void> {
+    const from = options.from ?? this.defaultFrom;
+    const kind = this.lastBody()?.interactive?.type === 'list' ? 'list_reply' : 'button_reply';
+    await this.inbound(
+      {
+        id: this.nextMessageId(),
+        from,
+        type: 'interactive',
+        interactive: { type: kind, [kind]: { id, title } },
+      },
+      undefined,
+      [{ wa_id: from }],
+    );
+  }
+
+  /** The options the customer can tap in the last message, buttons or list rows. */
+  options(): Array<{ id: string; title: string; description?: string }> {
+    const action = this.lastBody()?.interactive?.action;
+    if (action?.buttons) return action.buttons.map((button: any) => button.reply);
+    return action?.sections?.flatMap((section: any) => section.rows) ?? [];
+  }
+
+  optionId(title: string): string {
+    const option = this.options().find((entry) => entry.title === title);
+    if (!option) throw new Error(`No option titled ${title}: ${this.options().map((entry) => entry.title).join(', ')}`);
+    return option.id;
+  }
+
   async textOnly(message: WebhookMessage, contacts?: WebhookContact[]): Promise<WebhookPayload> {
     return this.inbound(message, undefined, contacts);
   }
@@ -334,6 +364,7 @@ export class Harness {
     const body = this.lastBody();
     if (!body) return '';
     if (body.type === 'text') return body.text?.body ?? '';
+    if (body.type === 'interactive') return body.interactive?.body?.text ?? '';
     if (body.type === 'template') return `[template:${body.template?.name}]`;
     return '';
   }

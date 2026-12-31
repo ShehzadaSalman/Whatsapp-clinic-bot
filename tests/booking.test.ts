@@ -17,6 +17,7 @@ async function book(
   input: {
     from?: string;
     name?: string;
+    service?: string;
     reason?: string;
     date?: string;
     time?: string;
@@ -24,12 +25,13 @@ async function book(
 ): Promise<void> {
   const from = input.from ?? h.defaultFrom;
   const name = input.name ?? 'Ali Khan';
+  const service = input.service ?? 'Dental check-up and cleaning';
   const reason = input.reason ?? 'Dental check-up';
   const date = input.date ?? '2026-01-06';
   const time = input.time ?? '10:00';
   await h.text(
     `Please book ${name} for ${reason} on ${date} at ${time}`,
-    { intent: 'book', name, reason, date, time },
+    { intent: 'book', name, service, reason, date, time },
     { from },
   );
   expect(h.lastText()).toContain('Shall I book it?');
@@ -49,20 +51,27 @@ describe('booking state machine and double-booking protection', () => {
     h.close();
   });
 
-  it('collects name, reason and date/time step by step, repeats the summary, and saves only after YES', async () => {
+  it('collects name, service, date, time and reason step by step, repeats the summary, and saves only after YES', async () => {
     await h.text('I want to book an appointment', { intent: 'book', language: 'en' });
     expect(h.lastText()).toContain('What is your full name?');
 
     await h.text('Ali Khan', { intent: 'provide_info', name: 'Ali Khan' });
+    expect(h.lastText()).toContain('Which service would you like?');
+
+    await h.text('Dental check-up', { intent: 'provide_info', service: 'Dental check-up and cleaning' });
+    expect(h.lastText()).toContain('What date would you prefer?');
+
+    await h.text('tomorrow', { intent: 'provide_info', date: '2026-01-06' });
+    expect(h.lastText()).toContain('These times are free on Tue 6 Jan 2026');
+
+    await h.text('10am', { intent: 'provide_info', time: '10:00' });
     expect(h.lastText()).toContain('Ali Khan');
     expect(h.lastText()).toContain('reason for your visit');
 
     await h.text('Dental check-up', { intent: 'provide_info', reason: 'Dental check-up' });
-    expect(h.lastText()).toContain('What date and time would you prefer?');
-
-    await h.text('tomorrow at 10am', { intent: 'provide_info', date: '2026-01-06', time: '10:00' });
     const summary = h.lastText();
     expect(summary).toContain('Name: Ali Khan');
+    expect(summary).toContain('Service: Dental check-up and cleaning');
     expect(summary).toContain('Reason: Dental check-up');
     expect(summary).toContain('Tue 6 Jan 2026');
     expect(summary).toContain('10:00');
@@ -81,6 +90,7 @@ describe('booking state machine and double-booking protection', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       patient_name: 'Ali Khan',
+      service: 'Dental check-up and cleaning',
       reason: 'Dental check-up',
       starts_at: TUESDAY_10AM,
       ends_at: TUESDAY_10AM + THIRTY_MIN,
@@ -92,7 +102,7 @@ describe('booking state machine and double-booking protection', () => {
   it('does not treat an ambiguous "ok" as confirmation and lets the customer decline', async () => {
     await h.text(
       'Book Ali for a dental check-up tomorrow at 10am',
-      { intent: 'book', name: 'Ali', reason: 'Dental check-up', date: '2026-01-06', time: '10:00' },
+      { intent: 'book', name: 'Ali', service: 'Dental check-up and cleaning', reason: 'Dental check-up', date: '2026-01-06', time: '10:00' },
     );
     expect(h.lastText()).toContain('Shall I book it?');
 
@@ -109,7 +119,7 @@ describe('booking state machine and double-booking protection', () => {
   it('forces a fresh confirmation when the customer changes a detail while confirming', async () => {
     await h.text(
       'Book Ali for a dental check-up tomorrow at 10am',
-      { intent: 'book', name: 'Ali', reason: 'Dental check-up', date: '2026-01-06', time: '10:00' },
+      { intent: 'book', name: 'Ali', service: 'Dental check-up and cleaning', reason: 'Dental check-up', date: '2026-01-06', time: '10:00' },
     );
     await h.text('yes, but make it 11:30', { intent: 'confirm', time: '11:30' });
 
@@ -126,7 +136,7 @@ describe('booking state machine and double-booking protection', () => {
 
     await h.text(
       'Book Sara for a general consultation tomorrow at 10am',
-      { intent: 'book', name: 'Sara', reason: 'General consultation', date: '2026-01-06', time: '10:00' },
+      { intent: 'book', name: 'Sara', service: 'General consultation', reason: 'General consultation', date: '2026-01-06', time: '10:00' },
     );
     const unavailable = h.lastText();
     expect(unavailable).toContain("That time isn't available");
@@ -139,11 +149,10 @@ describe('booking state machine and double-booking protection', () => {
     expect(offeredIso).not.toContain(new Date(TUESDAY_10AM).toISOString());
     expect(offeredIso).toContain(new Date(TUESDAY_10AM + THIRTY_MIN).toISOString()); // 10:30 is free
 
-    // The AI sees the same free-slot list that the customer sees.
-    await h.text('1', { intent: 'provide_info' });
-    const aiInput = h.ai.inputs[h.ai.inputs.length - 1];
-    expect(aiInput.offeredSlots.length).toBe(offeredIso.length);
-    expect(aiInput.offeredSlots[0].iso).toBe(new Date(TUESDAY_9AM).toISOString());
+    // A typed option number is handled like a tap, without the AI.
+    const analyzed = h.ai.inputs.length;
+    await h.text('1');
+    expect(h.ai.inputs).toHaveLength(analyzed);
     expect(h.lastText()).toContain('Shall I book it?');
     expect(h.lastText()).toContain('9:00');
 
@@ -179,7 +188,7 @@ describe('booking state machine and double-booking protection', () => {
 
     await h.text(
       'Book Sara for a general consultation tomorrow at 10am',
-      { intent: 'book', name: 'Sara', reason: 'General consultation', date: '2026-01-06', time: '10:00' },
+      { intent: 'book', name: 'Sara', service: 'General consultation', reason: 'General consultation', date: '2026-01-06', time: '10:00' },
     );
     expect(h.lastText()).toContain('9:00');
     expect(h.conversationFor().flow?.offeredSlots?.[0]).toBe(new Date(TUESDAY_9AM).toISOString());
@@ -224,7 +233,7 @@ describe('booking state machine and double-booking protection', () => {
     const before = h.db.prepare('SELECT * FROM appointments').get() as any;
 
     await h.text('I need to reschedule my appointment', { intent: 'reschedule' });
-    expect(h.lastText()).toContain('What new date and time would you prefer?');
+    expect(h.lastText()).toContain('What new date would you prefer?');
     expect(h.lastText()).toContain('10:00');
 
     await h.text('tomorrow at 11:30', { intent: 'provide_info', date: '2026-01-06', time: '11:30' });

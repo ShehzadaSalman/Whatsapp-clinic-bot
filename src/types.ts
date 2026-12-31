@@ -12,15 +12,32 @@ export type FlowAction = 'book' | 'reschedule' | 'cancel';
 
 export type FlowStep = 'collect' | 'confirm';
 
+/** What the bot last asked the customer. Short replies are read in this light. */
+export type Question =
+  | 'menu'
+  | 'my_appointments'
+  | 'info'
+  | 'appointment'
+  | 'name'
+  | 'service'
+  | 'date'
+  | 'time'
+  | 'reason'
+  | 'confirm'
+  | 'offer_human';
+
 /**
  * Everything the booking state machine needs. It is stored as JSON on the
  * conversation row. Dates/times are clinic-local wall-clock strings; offered
  * slots are UTC ISO instants so they can be compared safely.
  */
 export interface Flow {
+  /** The customer's intent. */
   action: FlowAction;
   step: FlowStep;
   name?: string;
+  /** Always the exact name of a service in clinic.config.json. */
+  service?: string;
   reason?: string;
   /** Clinic-local date, YYYY-MM-DD. */
   date?: string;
@@ -32,8 +49,14 @@ export interface Flow {
   offeredSlots?: string[];
   /** Upcoming appointment IDs offered for selection. */
   offeredAppointments?: number[];
-  /** Used only when step === 'confirm'. */
-  confirmKind?: FlowAction;
+  /** The question on the customer's screen. */
+  asking?: Question;
+  /** IDs of every option for that question, in the order they are numbered. */
+  options?: string[];
+  /** Page of the list currently on the customer's screen (0-based). */
+  listPage?: number;
+  /** The customer chose "Another name" or "Other reason" and is about to type it. */
+  typing?: boolean;
 }
 
 export interface User {
@@ -51,6 +74,11 @@ export interface Conversation {
   language: Language;
   mode: ConversationMode;
   flow: Flow | null;
+  lastQuestion: Question | null;
+  /** Consecutive messages the bot could not understand. */
+  failedAttempts: number;
+  /** Name on the customer's WhatsApp profile; only ever offered as a suggestion. */
+  profileName: string | null;
   handoverReason: string | null;
   handoverAt: number | null;
   updatedAt: number;
@@ -60,6 +88,8 @@ export interface Appointment {
   id: number;
   userId: number;
   patientName: string;
+  /** Null for appointments booked before services were recorded. */
+  service: string | null;
   reason: string;
   startsAt: number;
   endsAt: number;
@@ -100,6 +130,8 @@ export interface Clinic {
   };
   doctors: Array<{ name: string; specialty: string }>;
   services: Array<{ name: string; pricePkr: number }>;
+  /** Common visit reasons to choose from. Without them the reason is typed. */
+  reasons?: Array<Record<Language, string>>;
 }
 
 export type FaqTopic =
@@ -127,6 +159,8 @@ export interface AiAnalysis {
   language: Language;
   intent: AiIntent;
   name: string | null;
+  /** Exact configured service name, if the customer clearly named one. */
+  service: string | null;
   reason: string | null;
   /** Clinic-local date YYYY-MM-DD, if the customer clearly stated one. */
   date: string | null;
@@ -162,13 +196,30 @@ export interface AiAnalyzeInput {
   nowMs: number;
   clinic: Clinic;
   flow: Flow | null;
+  lastQuestion: Question | null;
   offeredSlots: OfferedSlot[];
   offeredAppointments: OfferedAppointment[];
 }
 
+export interface ReplyButton {
+  id: string;
+  title: string;
+}
+
+export interface ListRow extends ReplyButton {
+  description?: string;
+}
+
+/** A tappable WhatsApp message. Its body must also make sense to someone who types. */
+export type InteractiveMessage =
+  | { type: 'buttons'; body: string; buttons: ReplyButton[] }
+  | { type: 'list'; body: string; button: string; rows: ListRow[] };
+
+export type OutgoingMessage = string | InteractiveMessage;
+
 export interface HandleResult {
-  /** Replies to send, in order. Usually exactly one message. */
-  replies: string[];
+  /** Replies to send, in order. */
+  replies: OutgoingMessage[];
   handover?: {
     reason: string;
   };

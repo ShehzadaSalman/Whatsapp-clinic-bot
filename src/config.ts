@@ -48,7 +48,7 @@ type HttpProvider = Exclude<AiProviderName, 'none'>;
 
 const DEFAULT_MODELS: Record<HttpProvider, string> = {
   openai: 'gpt-4.1-mini',
-  anthropic: 'claude-sonnet-4-5',
+  anthropic: 'claude-sonnet-5-6',
   gemini: 'gemini-2.5-flash',
 };
 
@@ -155,12 +155,30 @@ export function validateClinicConfig(value: unknown): Clinic {
   }
 
   if (!Array.isArray(c.services) || c.services.length === 0) throw new Error('clinic.services is required');
+  const serviceNames = new Set<string>();
   for (const service of c.services) {
     if (!service || typeof service.name !== 'string' || !service.name.trim()) {
       throw new Error('each service needs a name');
     }
     if (typeof service.pricePkr !== 'number' || !Number.isFinite(service.pricePkr) || service.pricePkr < 0) {
       throw new Error(`service "${service.name}" needs a non-negative pricePkr`);
+    }
+    const key = service.name.trim().toLowerCase();
+    if (serviceNames.has(key)) throw new Error(`service "${service.name}" is listed twice`);
+    serviceNames.add(key);
+  }
+
+  if (c.reasons !== undefined) {
+    if (!Array.isArray(c.reasons)) throw new Error('clinic.reasons must be an array');
+    for (const reason of c.reasons) {
+      for (const lang of LANGUAGES) {
+        if (typeof reason?.[lang] !== 'string' || !reason[lang].trim()) {
+          throw new Error(`each clinic.reasons entry needs ${lang} text`);
+        }
+      }
+    }
+    if (new Set(c.reasons.map((reason: any) => reason.en.trim().toLowerCase())).size !== c.reasons.length) {
+      throw new Error('clinic.reasons must be unique');
     }
   }
 

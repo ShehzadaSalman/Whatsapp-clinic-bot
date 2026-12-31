@@ -2,11 +2,11 @@ import type { AppConfig } from './config';
 import { getConversation, recordOutbound, type Db } from './db';
 import type { Logger } from './logger';
 import { isWithinCustomerWindow } from './time';
-import type { User } from './types';
+import type { OutgoingMessage, User } from './types';
 import { WhatsAppApiError, type OutgoingRecipient, type WhatsAppTransport } from './whatsapp';
 
 export interface CustomerMessenger {
-  sendReply(user: User, text: string, nowMs: number): Promise<void>;
+  sendReply(user: User, message: OutgoingMessage, nowMs: number): Promise<void>;
 }
 
 /**
@@ -21,13 +21,16 @@ export class MessagingService implements CustomerMessenger {
     private readonly logger: Logger,
   ) {}
 
-  async sendReply(user: User, text: string, nowMs: number): Promise<void> {
+  async sendReply(user: User, message: OutgoingMessage, nowMs: number): Promise<void> {
     const recipient: OutgoingRecipient = { waId: user.waId, bsuid: user.bsuid };
     const template = this.config.whatsapp.outsideWindowTemplate;
 
     if (isWithinCustomerWindow(user.lastInboundAt, nowMs)) {
       try {
-        const sent = await this.transport.sendText(recipient, text);
+        const sent =
+          typeof message === 'string'
+            ? await this.transport.sendText(recipient, message)
+            : await this.transport.sendInteractive(recipient, message);
         recordOutbound(this.db, { wamid: sent.wamid, userId: user.id, kind: 'reply' }, nowMs);
         return;
       } catch (error) {

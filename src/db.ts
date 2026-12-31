@@ -9,6 +9,7 @@ import type {
   Flow,
   Language,
   OutboundRecord,
+  Question,
   User,
 } from './types';
 
@@ -23,6 +24,7 @@ export interface Identity {
 export interface NewAppointment {
   userId: number;
   patientName: string;
+  service?: string | null;
   reason: string;
   startsAt: number;
   endsAt: number;
@@ -117,6 +119,17 @@ export function migrate(db: Db): void {
     );
     CREATE INDEX IF NOT EXISTS idx_outbound_user ON outbound_messages(user_id);
   `);
+  // Columns added after the first release; existing databases keep their rows.
+  addColumnIfMissing(db, 'conversations', 'last_question', 'TEXT');
+  addColumnIfMissing(db, 'conversations', 'failed_attempts', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'conversations', 'profile_name', 'TEXT');
+  addColumnIfMissing(db, 'appointments', 'service', 'TEXT');
+}
+
+function addColumnIfMissing(db: Db, table: string, column: string, definition: string): void {
+  const columns = db.pragma(`table_info(${table})`) as Array<{ name: string }>;
+  if (columns.some((entry) => entry.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 function rowToUser(row: any): User {
@@ -207,6 +220,9 @@ function rowToConversation(row: any): Conversation {
     language: row.language as Language,
     mode: row.mode as ConversationMode,
     flow,
+    lastQuestion: row.last_question as Question | null,
+    failedAttempts: row.failed_attempts,
+    profileName: row.profile_name,
     handoverReason: row.handover_reason,
     handoverAt: row.handover_at,
     updatedAt: row.updated_at,
@@ -228,7 +244,14 @@ export function getConversation(db: Db, userId: number, nowMs: number): Conversa
 export function saveConversation(
   db: Db,
   userId: number,
-  patch: { language?: Language; mode?: ConversationMode; flow?: Flow | null },
+  patch: {
+    language?: Language;
+    mode?: ConversationMode;
+    flow?: Flow | null;
+    lastQuestion?: Question | null;
+    failedAttempts?: number;
+    profileName?: string | null;
+  },
   nowMs: number,
 ): Conversation {
   getConversation(db, userId, nowMs);
@@ -246,6 +269,18 @@ export function saveConversation(
     fields.push('flow_json = ?');
     values.push(patch.flow ? JSON.stringify(patch.flow) : null);
   }
+  if (patch.lastQuestion !== undefined) {
+    fields.push('last_question = ?');
+    values.push(patch.lastQuestion);
+  }
+  if (patch.failedAttempts !== undefined) {
+    fields.push('failed_attempts = ?');
+    values.push(patch.failedAttempts);
+  }
+  if (patch.profileName !== undefined) {
+    fields.push('profile_name = ?');
+    values.push(patch.profileName);
+  }
   values.push(userId);
   db.prepare(`UPDATE conversations SET ${fields.join(', ')} WHERE user_id = ?`).run(...values);
   return getConversation(db, userId, nowMs);
@@ -260,7 +295,8 @@ export function pauseForHuman(
   getConversation(db, userId, nowMs);
   db.prepare(
     `UPDATE conversations
-     SET mode = 'human', flow_json = NULL, handover_reason = ?, handover_at = ?, updated_at = ?
+     SET mode = 'human', flow_json = NULL, last_question = NULL, failed_attempts = 0,
+         handover_reason = ?, handover_at = ?, updated_at = ?
      WHERE user_id = ?`,
   ).run(reason, nowMs, nowMs, userId);
   return getConversation(db, userId, nowMs);
@@ -270,7 +306,8 @@ export function resumeBot(db: Db, userId: number, nowMs: number): Conversation {
   getConversation(db, userId, nowMs);
   db.prepare(
     `UPDATE conversations
-     SET mode = 'bot', flow_json = NULL, handover_reason = NULL, handover_at = NULL, updated_at = ?
+     SET mode = 'bot', flow_json = NULL, last_question = NULL, failed_attempts = 0,
+         handover_reason = NULL, handover_at = NULL, updated_at = ?
      WHERE user_id = ?`,
   ).run(nowMs, userId);
   return getConversation(db, userId, nowMs);
@@ -292,6 +329,7 @@ function rowToAppointment(row: any): Appointment {
     id: row.id,
     userId: row.user_id,
     patientName: row.patient_name,
+    service: row.service,
     reason: row.reason,
     startsAt: row.starts_at,
     endsAt: row.ends_at,
@@ -310,6 +348,17 @@ export function listUpcomingAppointments(db: Db, userId: number, nowMs: number):
     )
     .all(userId, nowMs);
   return rows.map(rowToAppointment);
+}
+
+/** Names this customer has booked for before, most recent first. */
+export function listPatientNames(db: Db, userId: number, limit: number): string[] {
+  const rows = db
+    .prepare(
+      `SELECT patient_name FROM appointments WHERE user_id = ?
+       GROUP BY patient_name ORDER BY MAX(id) DESC LIMIT ?`,
+    )
+    .all(userId, limit) as Array<{ patient_name: string }>;
+  return rows.map((row) => row.patient_name);
 }
 
 export function getAppointment(db: Db, id: number): Appointment | null {
@@ -343,10 +392,19 @@ export function createAppointment(db: Db, input: NewAppointment, nowMs: number):
       const info = db
         .prepare(
           `INSERT INTO appointments
-             (user_id, patient_name, reason, starts_at, ends_at, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'booked', ?, ?)`,
+             (user_id, patient_name, service, reason, starts_at, ends_at, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'booked', ?, ?)`,
         )
-        .run(input.userId, input.patientName, input.reason, input.startsAt, input.endsAt, nowMs, nowMs);
+        .run(
+          input.userId,
+          input.patientName,
+          input.service ?? null,
+          input.reason,
+          input.startsAt,
+          input.endsAt,
+          nowMs,
+          nowMs,
+        );
       return getAppointment(db, Number(info.lastInsertRowid))!;
     } catch (error: any) {
       if (String(error?.code).startsWith('SQLITE_CONSTRAINT')) throw new SlotTakenError();

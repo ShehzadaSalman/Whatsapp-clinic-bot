@@ -28,7 +28,8 @@ If you changed `clinic.config.json`, adjust expected values accordingly.
 ## A. Greeting and grounding
 
 1. **Phone A:** send `hello`.
-   - **Expect:** greeting in English with the clinic name and a short menu (book / reschedule / cancel / hours or services), or the English help-style reply. No invented facts. Reply is free-form text.
+   - **Expect:** greeting in English with the clinic name and three buttons: Book appointment, My appointments, Help & info. No invented facts.
+   - Tap **Help & info**, pick a topic, then **More info** and **Back**. Each screen must lead back to the main menu.
 2. Send `What are your opening hours?`
    - **Expect:** exactly Monday–Saturday, 9:00 AM–7:00 PM, closed Sunday, Asia/Karachi time — matching `clinic.config.json`. If the AI misclassifies, the bot must not guess.
 3. Send `How much is a dental check-up?`
@@ -48,22 +49,23 @@ If you changed `clinic.config.json`, adjust expected values accordingly.
 ## B. Booking that must NOT happen
 
 7. **Phone A:** send `I want to book an appointment`.
-   - **Expect:** asks for your full name.
-8. Send `Ali Khan`.
-   - **Expect:** asks for the reason for the visit (short).
-9. Send `Dental check-up`.
-   - **Expect:** asks for preferred date and time.
+   - **Expect:** a list with your WhatsApp profile name, **Another name** and **Back**. If your profile name is not usable as a name, it asks you to type one.
+8. Send `How much is a tooth extraction?` instead of a name, then `Ali Khan`.
+   - **Expect:** the price answer, then the name question again; after the name, a tappable list of services.
+   - Tap **Back**: the name question returns. Answer it again.
+9. Tap **Dental check-up and cleaning** (or type `2`).
+   - **Expect:** a list of dates with free slots. No Sundays.
 10. Send a **Sunday** date within opening days (or a time outside hours, e.g. `tomorrow at 8am` or `tomorrow at 11pm`; if the date is Sunday, use an actual Sunday).
     - **Expect:** bot says the clinic is closed / that time is outside hours and does not book. It should offer only valid free slots or ask for another date/time.
-11. Send the **Test Slot** (e.g. `Tuesday 6 January at 10:00 am`).
-    - **Expect:** a **summary** repeating name (`Ali Khan`), reason (`Dental check-up`), date and time, then asks for explicit confirmation (`Shall I book it? Reply YES to confirm or NO to cancel.`).
+11. Send the **Test Slot** (e.g. `Tuesday 6 January at 10:00 am`), then tap **Other reason** in the reason list and type `Dental check-up`.
+    - **Expect:** a **summary** repeating name (`Ali Khan`), service, reason (`Dental check-up`), date and time with Yes, No and Back buttons, then asks for explicit confirmation (`Shall I book it? Reply YES to confirm or NO to cancel.`).
 12. Reply `ok` (not an explicit yes).
     - **Expect:** **no booking yet.** It repeats the summary and waits for YES/NO (or asks a clarifying question).
 13. Reply `no`.
     - **Expect:** booking aborted; confirms nothing was booked.
 14. Verify no aliases were saved: `npm run admin -- list --json`, or check the DB/`UPCOMING` count. `Ali Khan` has 0 upcoming appointments.
 15. **Ambiguous/change test:** send `book Ali Khan for dental check-up on <Test Slot>`.
-    - **Expect:** summary. Then reply `yes, but make it <one hour later>`. It must **not** book the original slot; it shows a fresh summary with the new time and asks for confirmation again. Reply `no` to cancel so the slot stays free.
+    - **Expect:** summary. Then reply `yes, but make it <one hour later>`. It must **not** book the original slot; it shows a fresh summary with the new time and asks for confirmation again. Tap **Yes** on the *old* summary: it must say the option is no longer available and book nothing. Reply `no` to cancel so the slot stays free.
 
 ---
 
@@ -93,7 +95,7 @@ If you changed `clinic.config.json`, adjust expected values accordingly.
 ## E. Reschedule and cancel
 
 21. **Phone A:** send `I need to reschedule my appointment`.
-    - **Expect:** bot finds the upcoming appointment and asks for a new date and time (it lists your upcoming appointment(s) if you have more than one).
+    - **Expect:** bot finds the upcoming appointment and asks for a new date (it lists your upcoming appointment(s) if you have more than one).
 22. Send a free new date/time (at least one hour later on the same day, within hours).
     - **Expect:** a **reschedule summary** with old time and new time, asking `Shall I move your appointment?` and requiring explicit YES.
 23. Reply `no`.
@@ -178,7 +180,8 @@ If you changed `clinic.config.json`, adjust expected values accordingly.
     - **Hosted AI mode (optional):** temporarily set an invalid `AI_API_KEY` (or `AI_PROVIDER=openai` with a bogus key) on a **staging** instance, restart, send `hello` from Phone A.
       - **Expect:** an apology that the assistant is having trouble, a note that the chat is being passed to a team member; no crash; handover reason `ai_error`; staff alert arrives. Logs show `ai_analysis_failed` without the API key.
       - **Restore the real key and restart** (and resume paused conversations via CLI).
-46. **Uncertainty instead of guessing:** send an unclear message or an off-topic question the clinic cannot answer (e.g. `do you have parking?`, or `xyzzy plugh`). In either mode the bot should say it is not sure and pass the chat to a team member (reason `uncertain`), not make something up. Resume with the CLI afterwards.
+46. **Uncertainty instead of guessing:** send `xyzzy plugh`, then `blorp fizz`.
+    - **Expect:** first "I didn't quite get that" with the menu, then an offer with **Talk to a person** and **Keep going**. The chat is paused (reason `human_requested`) only after you accept. Separately, `do you have parking?` outside a booking still hands over with reason `uncertain`; during a booking the bot says it does not have that information and repeats its question. Resume with the CLI afterwards.
 47. **Optional webhook signature check from a terminal (no phone needed):** with the server's `WHATSAPP_APP_SECRET`, send a synthetic status event with a valid HMAC over the raw body and confirm `POST /webhook` returns `EVENT_RECEIVED`. Then send the same body with a wrong `X-Hub-Signature-256` and confirm HTTP 401 and no processing. (Automated tests cover this; this confirms the deployed endpoint.)
 48. **Duplicate webhook delivery:** Meta may retry if your endpoint was slow. The bot responds `200 EVENT_RECEIVED` immediately and deduplicates by inbound message ID, so a retried delivery produces no second reply or booking. Automated tests cover this; in manual testing verify you received exactly one reply per message.
 
@@ -232,7 +235,7 @@ All of the following must hold:
 - [ ] Rescheduling changes the existing row and frees the old slot; cancellation frees the slot; only the chosen appointment is changed when several exist.
 - [ ] English, Roman Urdu and Urdu conversations work end to end.
 - [ ] Images/voice/stickers get a "please send text" reply and do not crash anything.
-- [ ] Human requests, medical-advice questions, out-of-scope/uncertain questions and AI failures pause the bot, notify staff without PII, and stay paused until CLI resume.
+- [ ] Human requests, medical-advice questions, out-of-scope questions, accepted offers of a human and AI failures pause the bot, notify staff without PII, and stay paused until CLI resume.
 - [ ] Emergencies get the emergency-services reply and staff handover immediately.
 - [ ] Status webhooks update outbound records; failed statuses are logged with code/details; `131031` is treated as critical and never retried.
 - [ ] Per-person deletion removes all linked rows and leaves others intact.

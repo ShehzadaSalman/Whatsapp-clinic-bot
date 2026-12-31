@@ -1,5 +1,6 @@
 import type { FetchLike } from './ai';
 import type { Logger } from './logger';
+import type { InteractiveMessage } from './types';
 
 export interface OutgoingRecipient {
   waId?: string | null;
@@ -12,6 +13,7 @@ export interface SendResult {
 
 export interface WhatsAppTransport {
   sendText(recipient: OutgoingRecipient, text: string): Promise<SendResult>;
+  sendInteractive(recipient: OutgoingRecipient, message: InteractiveMessage): Promise<SendResult>;
   sendTemplate(
     recipient: OutgoingRecipient,
     name: string,
@@ -52,6 +54,54 @@ export function isRetryableWhatsAppError(error: unknown): boolean {
   return error.httpStatus === 429 || error.httpStatus >= 500;
 }
 
+/** Meta's documented limits. Exceeding any of them rejects the whole message. */
+export const INTERACTIVE_LIMITS = {
+  buttons: 3,
+  buttonTitle: 20,
+  buttonsBody: 1024,
+  rows: 10,
+  rowTitle: 24,
+  rowDescription: 72,
+  sectionTitle: 24,
+  listBody: 4096,
+} as const;
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+export function interactivePayload(message: InteractiveMessage): Record<string, unknown> {
+  if (message.type === 'buttons') {
+    return {
+      type: 'button',
+      body: { text: clip(message.body, INTERACTIVE_LIMITS.buttonsBody) },
+      action: {
+        buttons: message.buttons.slice(0, INTERACTIVE_LIMITS.buttons).map(({ id, title }) => ({
+          type: 'reply',
+          reply: { id, title: clip(title, INTERACTIVE_LIMITS.buttonTitle) },
+        })),
+      },
+    };
+  }
+  return {
+    type: 'list',
+    body: { text: clip(message.body, INTERACTIVE_LIMITS.listBody) },
+    action: {
+      button: clip(message.button, INTERACTIVE_LIMITS.buttonTitle),
+      sections: [
+        {
+          title: clip(message.button, INTERACTIVE_LIMITS.sectionTitle),
+          rows: message.rows.slice(0, INTERACTIVE_LIMITS.rows).map(({ id, title, description }) => ({
+            id,
+            title: clip(title, INTERACTIVE_LIMITS.rowTitle),
+            ...(description ? { description: clip(description, INTERACTIVE_LIMITS.rowDescription) } : {}),
+          })),
+        },
+      ],
+    },
+  };
+}
+
 export class WhatsAppClient implements WhatsAppTransport {
   private readonly fetchImpl: FetchLike;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -73,6 +123,17 @@ export class WhatsAppClient implements WhatsAppTransport {
       ...target,
       type: 'text',
       text: { body: text, preview_url: false },
+    });
+  }
+
+  sendInteractive(recipient: OutgoingRecipient, message: InteractiveMessage): Promise<SendResult> {
+    const target = this.recipientFields(recipient);
+    return this.sendWithRetry('interactive', {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      ...target,
+      type: 'interactive',
+      interactive: interactivePayload(message),
     });
   }
 
@@ -110,7 +171,7 @@ export class WhatsAppClient implements WhatsAppTransport {
     throw new WhatsAppApiError('No recipient identifier available', 0, null, null, null, null);
   }
 
-  private async sendWithRetry(kind: 'text' | 'template', payload: Record<string, unknown>): Promise<SendResult> {
+  private async sendWithRetry(kind: 'text' | 'interactive' | 'template', payload: Record<string, unknown>): Promise<SendResult> {
     const url = `https://graph.facebook.com/${this.config.apiVersion}/${this.config.phoneNumberId}/messages`;
     const maxRetries = Math.max(0, this.config.maxRetries);
 

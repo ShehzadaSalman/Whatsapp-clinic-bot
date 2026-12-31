@@ -105,13 +105,9 @@ describe('local AI: language and safety classification', () => {
     expect(analyze('Can I get a refund?')).toMatchObject({ needs_handover: true, handover_reason: 'out_of_scope' });
   });
 
-  it('does not guess about an existing appointment the bot cannot look up', () => {
+  it('treats a question about an existing appointment as one it cannot answer', () => {
     for (const text of ['When is my appointment?', 'What time is my appointment?', 'I have an appointment, when is it?']) {
-      expect(analyze(text)).toMatchObject({
-        intent: 'other',
-        needs_handover: true,
-        handover_reason: 'uncertain',
-      });
+      expect(analyze(text)).toMatchObject({ intent: 'faq', faq_topic: 'other' });
     }
   });
 
@@ -262,15 +258,16 @@ describe('local AI: names, reasons and flow choices', () => {
     expect(analyze('second', { flow: chooseFlow, offeredAppointments })).toMatchObject({ appointment_choice: 2 });
   });
 
-  it('hands over instead of storing an unknown question as a name or reason', () => {
+  it('never stores an unknown question as a name or reason', () => {
     for (const flow of [collectName, collectReason, collectDateTime]) {
       expect(analyze('do you have parking?', { flow })).toMatchObject({
-        intent: 'other',
-        needs_handover: true,
-        handover_reason: 'uncertain',
+        intent: 'faq',
+        faq_topic: 'other',
+        name: null,
+        reason: null,
       });
     }
-    expect(analyze('do you have parking?')).toMatchObject({ needs_handover: true, handover_reason: 'uncertain' });
+    expect(analyze('do you have parking?')).toMatchObject({ intent: 'faq', faq_topic: 'other' });
   });
 });
 
@@ -319,10 +316,13 @@ describe('local AI: end-to-end conversations without any external AI provider', 
 
   it('books an appointment step by step, requires explicit yes, and saves only after confirmation', async () => {
     expect(await say('I want to book an appointment')).toContain('What is your full name?');
-    expect(await say('Ali Khan')).toContain('reason for your visit');
-    expect(await say('Dental check-up')).toContain('What date and time would you prefer?');
+    expect(await say('Ali Khan')).toContain('Which service would you like?');
+    expect(await say('Dental check-up')).toContain('What date would you prefer?');
+    expect(await say('tomorrow')).toContain('These times are free on Tue 6 Jan 2026');
+    expect(await say('10am')).toContain('reason for your visit');
 
-    const summary = await say('tomorrow at 10am');
+    const summary = await say('Dental check-up');
+    expect(summary).toContain('Service: Dental check-up and cleaning');
     expect(summary).toContain('Name: Ali Khan');
     expect(summary).toContain('Reason: Dental check-up');
     expect(summary).toContain('Tue 6 Jan 2026');
@@ -351,7 +351,8 @@ describe('local AI: end-to-end conversations without any external AI provider', 
   it('books from a single Roman Urdu sentence and confirms in Roman Urdu', async () => {
     const first = await say('mujhe appointment chahiye kal subah 10 baje bukhar ke liye');
     expect(first).toContain('Aap ka poora naam kya hai?');
-    expect(await say('Ali Khan')).toContain('Kya main yeh appointment book kar doon?');
+    expect(await say('Ali Khan')).toContain('Aap kaunsi service chahte hain?');
+    expect(await say('1')).toContain('Kya main yeh appointment book kar doon?');
     expect(h.lastText()).toContain('Wajah: bukhar');
     expect(await say('haan')).toContain('Aap ki appointment book ho gayi hai.');
     const row = h.db.prepare('SELECT * FROM appointments').get() as any;
@@ -361,7 +362,8 @@ describe('local AI: end-to-end conversations without any external AI provider', 
 
   it('books in Urdu script', async () => {
     expect(await say('کل صبح 10 بجے اپائنٹمنٹ چاہیے')).toContain('آپ کا پورا نام کیا ہے؟');
-    expect(await say('علی خان')).toContain('آپ وزٹ کیوں کرنا چاہتے ہیں؟');
+    expect(await say('علی خان')).toContain('آپ کون سی سروس چاہتے ہیں؟');
+    expect(await say('1')).toContain('آپ وزٹ کیوں کرنا چاہتے ہیں؟');
     expect(await say('بخار')).toContain('کیا میں یہ اپائنٹمنٹ بک کر دوں؟');
     expect(await say('جی ہاں')).toContain('آپ کی اپائنٹمنٹ بک ہو گئی ہے۔');
     const row = h.db.prepare('SELECT * FROM appointments').get() as any;
@@ -381,7 +383,7 @@ describe('local AI: end-to-end conversations without any external AI provider', 
     expect(await say('Book an appointment for Ali for dental check-up tomorrow at 10am')).toContain('Shall I book it?');
     expect(await say('yes')).toContain("You're booked!");
 
-    const second = await say('Book an appointment for Bilal for fever tomorrow at 10am', { from: '923001111111' });
+    const second = await say('Book an appointment for Bilal for general consultation tomorrow at 10am', { from: '923001111111' });
     // The slot is taken: the bot refuses it and offers the other free times that day.
     expect(second).toContain("That time isn't available");
     expect((h.db.prepare('SELECT COUNT(*) AS n FROM appointments').get() as any).n).toBe(1);
@@ -467,13 +469,13 @@ describe('local AI: end-to-end conversations without any external AI provider', 
     expect(h.conversationFor().handoverReason).toBe('emergency');
   });
 
-  it('hands over human requests, unknown messages and existing-appointment questions', async () => {
+  it('hands over human requests and existing-appointment questions', async () => {
     expect(await say('I want to talk to a human')).toContain("I'm passing this chat to a team member.");
     expect(h.conversationFor().handoverReason).toBe('human_requested');
 
     const other = new Harness({ engineAi: new LocalAiClient() });
     try {
-      await other.text('xyzzy plugh', undefined);
+      await other.text('When is my appointment?', undefined);
       expect(other.lastText()).toContain("I'm not sure about that");
       expect(other.conversationFor().mode).toBe('human');
       expect(other.conversationFor().handoverReason).toBe('uncertain');

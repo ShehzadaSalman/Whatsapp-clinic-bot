@@ -1,13 +1,13 @@
 import { DateTime } from 'luxon';
 import type { AiClient } from './ai';
-import type { AiAnalysis, AiAnalyzeInput, AiIntent, FaqTopic, Flow, Language } from './types';
+import type { AiAnalysis, AiAnalyzeInput, AiIntent, Clinic, FaqTopic, Flow, Language, Question } from './types';
 
 /**
  * Deterministic, rule-based replacement for the hosted AI language layer.
  * It only classifies the message and extracts fields; every reply, clinic fact,
  * slot and booking decision is still produced and validated by the app code.
- * When it is not confident it returns "other"/"provide_info" so the engine
- * either re-asks, or hands over to a human instead of guessing.
+ * When it is not confident it leaves fields empty, so the engine asks again
+ * (and then offers a human) instead of guessing.
  */
 export class LocalAiClient implements AiClient {
   async analyze(input: AiAnalyzeInput): Promise<AiAnalysis> {
@@ -566,7 +566,8 @@ const NAME_STOPWORDS = new Set([
   'can', 'could', 'would', 'will', 'shall', 'should', 'do', 'does', 'did', 'have', 'has', 'had', 'was',
   'were', 'be', 'been', 'being', 'what', 'when', 'where', 'which', 'who', 'why', 'how', 'problem',
   'issue', 'symptom', 'symptoms', 'sickness', 'illness', 'sick', 'ill', 'unwell', 'health', 'healthy',
-  'general', 'booking', 'schedule', 'ok thanks', 'okay thanks', 'thank you',
+  'general', 'schedule', 'slot', 'slots', 'service', 'reason', 'because', 'available', 'parking', 'insurance',
+  'free', 'near', 'nearby', 'urgent', 'open', 'closed', 'ok thanks', 'okay thanks', 'thank you',
   'ہے', 'ہیں', 'ہوں', 'اور', 'نہیں', 'کہ', 'کیا', 'کون', 'کب', 'کہاں', 'میں', 'سے', 'کو', 'کا', 'کی',
   'کے', 'یہ', 'وہ', 'ہم', 'آپ', 'میرا', 'میری', 'مجھے', 'نام',
 ]);
@@ -590,6 +591,8 @@ function formatName(candidate: string): string | null {
     }
     tokens.push(token);
     if (tokens.length > 5) return null;
+    // A sentence or clause ends the name; initials and titles ("M.", "Dr.") do not.
+    if (/[.,!?;:،؛؟۔]$/.test(raw) && token.length > 2 && !NAME_TITLES.has(low)) break;
   }
   while (tokens.length > 1 && NAME_TITLES.has(tokens[0].toLowerCase().replace(/\.$/, ''))) tokens.shift();
   if (tokens.length === 0) return null;
@@ -608,6 +611,7 @@ function formatName(candidate: string): string | null {
 function extractExplicitName(text: string): string | null {
   const patterns: RegExp[] = [
     /\bmy name is\s+(.+)$/i,
+    /\bchange (?:the |my )?name to\s+(.+)$/i,
     /\bname is\s+(.+)$/i,
     /\bname\s*[:\-]\s*(.+)$/i,
     /\bmera naam\s+(.+)$/i,
@@ -686,13 +690,6 @@ function extractForClause(text: string): string | null {
   return clause || null;
 }
 
-function extractWithClause(text: string): string | null {
-  const m = /\bwith\s+(.+)$/i.exec(text);
-  if (!m) return null;
-  const clause = m[1].replace(/[\s.,;:!?]+$/, '').trim();
-  return clause || null;
-}
-
 function cleanReasonText(raw: string): string | null {
   let value = cleanSpaces(raw)
     .replace(/^[\s,.:;\-–—]+/, '')
@@ -705,6 +702,7 @@ function cleanReasonText(raw: string): string | null {
 function extractExplicitReason(text: string): string | null {
   const patterns: RegExp[] = [
     /\breason\s*(?:is|:|-|–)\s*(.+)$/i,
+    /\b(?:because(?: of)?|due to)\s+(.+)$/i,
     /\bwajah\s*(?:hai|hain|:|-|–)?\s+(.+)$/i,
     /\bwaja\s*(?:hai|hain|:|-|–)?\s+(.+)$/i,
     /وجہ\s*(?:یہ ہے کہ|ہے|:|-)?\s*(.+)$/,
@@ -872,8 +870,8 @@ const BOOK_STRONG_PATTERNS: RegExp[] = [
   /\bdoctor\s+(?:ko|se)\s+(?:dikhana|dikhna|milna|baat)\b/i,
   /\b(?:dikhana|dikhna|milna)\s+(?:hai|h|chahta|chahti|chahte)\b/i,
   /\b(?:doctor|dentist|daktar)\s+(?:chahiye|chaiye|chahie|dekhna|milna)\b/i,
-  /\b(?:need|want|like|get|have|karwana|karana|karwani|chahiye|chaiye|chahie|book)\b[^.?!]{0,25}\bcheck\s?up\b/i,
-  /\bcheck\s?up\s+(?:chahiye|chaiye|chahie|karwana|karana|karwani|hai)\b/i,
+  /\b(?:need|want|like|get|have|karwana|karana|karwani|chahiye|chaiye|chahie|book)\b[^.?!]{0,25}\bcheck[\s-]?up\b/i,
+  /\bcheck[\s-]?up\s+(?:chahiye|chaiye|chahie|karwana|karana|karwani|hai)\b/i,
   /اپائنٹمنٹ|بکنگ|بک کر|بک کرو|ملنا ہے|ملنا چاہتا|ملنا چاہتی|ملنا چاہتے|دکھانا ہے|دکھانا چاہتا|دکھانا چاہتی|چیک اپ/,
 ];
 
@@ -891,6 +889,7 @@ function emptyAnalysis(language: Language): AiAnalysis {
     language,
     intent: 'other',
     name: null,
+    service: null,
     reason: null,
     date: null,
     time: null,
@@ -902,6 +901,52 @@ function emptyAnalysis(language: Language): AiAnalysis {
     emergency: false,
     faq_topic: null,
   };
+}
+
+function mentionsReason(text: string): boolean {
+  return serviceWords(text).some((word) => REASON_WORDS.has(word));
+}
+
+/** "Book Ali Khan for ..." names the patient; "book an appointment for ..." does not. */
+function extractBookedName(text: string): string | null {
+  const m = /\bbook\s+(.+?)\s+for\b/i.exec(text);
+  return m ? formatStrictName(m[1]) : null;
+}
+
+/** Words that tell services apart: "check-up" becomes "checkup", filler is dropped. */
+function serviceWords(text: string): string[] {
+  const joined = text
+    .toLowerCase()
+    .replace(/check[\s-]?up/g, 'checkup')
+    .replace(/clean up/g, 'cleaning');
+  return (joined.match(/[\p{L}\p{M}]+/gu) ?? []).filter((word) => !['and', 'or', 'the', 'a', 'of', 'for'].includes(word));
+}
+
+/**
+ * Finds the one service the message names. Two of its words are needed ("tooth
+ * extraction"), because one alone can be a symptom ("tooth pain"). A single
+ * word is enough when the bot has just asked which service. Ties match nothing.
+ */
+function findService(text: string, clinic: Clinic, justAsked: boolean): string | null {
+  const said = new Set(serviceWords(text));
+  const scored = clinic.services
+    .map(({ name }) => {
+      const words = serviceWords(name);
+      const hits = words.filter((word) => said.has(word)).length;
+      return { name, hits, needed: justAsked ? 1 : Math.min(2, words.length) };
+    })
+    .filter(({ hits, needed }) => hits >= Math.max(1, needed))
+    .sort((a, b) => b.hits - a.hits);
+  if (scored.length === 0 || scored[0].hits === scored[1]?.hits) return null;
+  return scored[0].name;
+}
+
+/** What a flow is waiting for when the caller does not say. */
+function inferQuestion(flow: Flow): Question {
+  if (flow.step === 'confirm') return 'confirm';
+  if (!flow.name) return 'name';
+  if (!flow.reason) return 'reason';
+  return flow.date ? 'time' : 'date';
 }
 
 function yesNoIntent(norm: string, flow: Flow | null, lower: string): AiIntent | null {
@@ -958,6 +1003,7 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
   const time = timeHit?.time ?? null;
   const faqTopic = detectFaqTopic(lower);
   const question = isQuestionLike(lower, norm);
+  const asked = flow ? (input.lastQuestion ?? inferQuestion(flow)) : null;
 
   // Apostrophe-free form so "don't cancel" -> "dont cancel" matches the rules.
   const normApos = normalizeShort(dropApostrophes(lower));
@@ -970,6 +1016,7 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
   if (flow && flow.step === 'confirm') {
     const yes = detectAffirmative(normApos, flow.action);
     const no = detectNegative(normApos, flow.action, lower);
+    const changedService = flow.action === 'book' ? findService(residualClean, input.clinic, false) : null;
     let intent: AiIntent = 'other';
     if (no) intent = 'deny';
     else if (yes) intent = faqTopic ? 'faq' : 'confirm';
@@ -980,13 +1027,16 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
     else if (CANCEL_WORD.test(lower)) intent = 'cancel';
     else if (isBookStrong(lower, norm)) intent = 'book';
     else if (isGreetingOnly(norm)) intent = 'greeting';
+    else if (question) intent = 'faq';
+    else if (explicitName || explicitReason || changedService) intent = 'provide_info';
 
     if (intent === 'faq') {
-      return { ...base, intent, faq_topic: faqTopic };
+      return { ...base, intent, faq_topic: faqTopic ?? 'other' };
     }
     return {
       ...base,
       intent,
+      service: changedService,
       name: flow.action === 'book' ? explicitName : null,
       reason: flow.action === 'book' ? explicitReason : null,
       date,
@@ -1024,7 +1074,8 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
     intent = 'deny';
   } else if (strongBook) {
     intent = 'book';
-  } else if (faqTopic) {
+  } else if (faqTopic && !(asked === 'reason' && !question && faqTopic === 'doctors')) {
+    // "doctor visit for fever" answers "what is the reason?"; it is not a question.
     intent = 'faq';
   } else if (isGreetingOnly(norm)) {
     intent = 'greeting';
@@ -1034,40 +1085,38 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
     intent = 'provide_info';
   } else if (question) {
     intent = 'faq';
-  } else if (/\b(check\s?up|checkup|consultation|tooth extraction|wound dressing|dental cleaning|dressing)\b/i.test(lower)) {
+  } else if (
+    findService(residualClean, input.clinic, false) ||
+    /\b(check[\s-]?up|consultation|dressing)\b/i.test(lower)
+  ) {
     intent = 'book';
   }
 
-  if (existingQuestion) {
-    return { ...base, intent: 'other', needs_handover: true, handover_reason: 'uncertain' };
-  }
-
   // FAQ questions are answered from clinic facts only, never as booking fields.
-  // A question outside the known clinic FAQ topics is an uncertain handover.
-  if (intent === 'faq') {
-    if (!faqTopic && !flow) {
-      return { ...base, intent, faq_topic: null, needs_handover: true, handover_reason: 'uncertain' };
-    }
-    return { ...base, intent, faq_topic: faqTopic };
-  }
+  // "other" tells the engine this is a question the clinic facts do not cover.
+  if (existingQuestion) return { ...base, intent: 'faq', faq_topic: 'other' };
+  if (intent === 'faq') return { ...base, intent, faq_topic: faqTopic ?? 'other' };
 
   // ---- Booking fields (name, short reason) ----
   const isBookFlow = flow?.action === 'book';
   const bookContext = !flow ? intent === 'book' : isBookFlow;
   let name: string | null = null;
   let reason: string | null = null;
+  let service: string | null = null;
+  const givesDetails = intent !== 'greeting' && intent !== 'deny' && intent !== 'confirm';
 
   if (bookContext) {
+    if (givesDetails) service = findService(residualClean, input.clinic, asked === 'service');
     if (!flow) {
       // New "book ..." request: pull the patient name from "my name is X",
-      // "for X" / "for my son X" / "with Dr X"; otherwise treat a short
-      // "for ..." clause or the rest of the sentence as the visit reason.
+      // "book X for", "for X" or "for my son X". A "for ..." clause or the rest
+      // of the sentence is the reason only when it holds a symptom or treatment.
       let skipImplicitReason = false;
-      if (explicitName) {
-        name = explicitName;
+      const forClause = extractForClause(residualClean);
+      name = explicitName ?? extractBookedName(residualClean);
+      if (name) {
+        if (forClause && !question && mentionsReason(forClause)) reason = implicitReason(forClause);
       } else {
-        const forClause = extractForClause(residualClean);
-        const withClause = forClause ? null : extractWithClause(residualClean);
         if (forClause && RELATION_ONLY.test(forClause)) {
           // "book for my wife" — relation only, still need the patient's name.
           skipImplicitReason = true;
@@ -1078,49 +1127,53 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
             name = candidate;
             // "book for Ali for dental check-up" — the second "for" is the reason.
             const tail = /\bfor\s+(.+)$/i.exec(clauseForName);
-            if (tail && !question) reason = explicitReason ?? implicitReason(tail[1]);
-          } else if (!question) {
-            reason = explicitReason ?? implicitReason(forClause);
+            if (tail && !question) reason = implicitReason(tail[1]);
+          } else if (!question && mentionsReason(forClause)) {
+            reason = implicitReason(forClause);
           }
-        } else if (withClause && !RELATION_ONLY.test(withClause)) {
-          const candidate = formatName(stripRelationPrefix(withClause));
-          if (candidate) name = candidate;
         }
       }
-      if (!name && !reason) reason = explicitReason;
-      if (!name && !reason && !question && !skipImplicitReason) reason = implicitReason(residualClean);
-    } else if (flow && flow.name && !flow.reason) {
+      reason = explicitReason ?? reason;
+      if (!name && !reason && !question && !skipImplicitReason && mentionsReason(residualClean)) {
+        reason = implicitReason(residualClean);
+      }
+    } else if (asked === 'reason') {
       // Awaiting the visit reason: explicit "reason is ..." wins, an explicit
       // name is treated as a name correction, otherwise the rest is the reason.
       if (explicitReason) reason = explicitReason;
       else if (explicitName) name = explicitName;
-      else if (!question) {
-        const strict = formatStrictName(residualClean);
-        const singleWord = cleanSpaces(residualClean).split(' ').length === 1;
-        if (strict && singleWord && !REASON_WORDS.has(cleanSpaces(residualClean).toLowerCase())) {
-          name = strict; // e.g. they re-sent just "Ali" — a name, not a reason
-        } else {
-          reason = implicitReason(residualClean);
-        }
-      }
-    } else if (flow && !flow.name) {
+      else if (!question) reason = implicitReason(residualClean);
+    } else if (asked === 'name') {
       // Awaiting the patient name. Only a whole-message name counts, so
       // sentences like "I need an appointment" or "fever" are never names.
       if (explicitName) {
         name = explicitName;
-      } else if (!question && intent !== 'greeting' && intent !== 'deny' && intent !== 'confirm') {
+      } else if (!question && givesDetails) {
         const forClause = extractForClause(residualClean);
         if (forClause) {
           if (!RELATION_ONLY.test(forClause)) name = formatName(stripRelationPrefix(forClause));
         } else {
+          // The whole message, or one comma-separated part of it, must be a name.
+          const parts = residualClean.split(/[,،\n]/).map(cleanSpaces).filter(Boolean);
           name = formatStrictName(residualClean);
+          const namePart = name ? -1 : parts.findIndex((part) => formatStrictName(part) !== null);
+          if (namePart >= 0) {
+            name = formatStrictName(parts[namePart]);
+            const rest = parts.filter((_, index) => index !== namePart).join(', ');
+            if (!flow.reason && mentionsReason(rest)) reason = implicitReason(rest);
+          }
         }
-        if (!name && !flow.reason && !explicitReason && intent === 'provide_info') {
+        if (!name && !flow.reason && !explicitReason && intent === 'provide_info' && mentionsReason(residualClean)) {
           reason = implicitReason(residualClean);
         }
       }
-      if (!reason && !name && explicitReason) reason = explicitReason;
-    } else if (explicitName || explicitReason) {
+      if (explicitReason) reason = explicitReason;
+    } else {
+      // Asked for something else: take a reason only when it is clearly one.
+      const reasonText = asked === 'service' ? residualClean : extractForClause(residualClean);
+      if (!flow.reason && !service && !question && givesDetails && reasonText && mentionsReason(reasonText)) {
+        reason = implicitReason(reasonText);
+      }
       // Name and reason already collected: accept explicit corrections only.
       if (explicitName && explicitName !== flow?.name) name = explicitName;
       if (explicitReason && explicitReason !== flow?.reason) reason = explicitReason;
@@ -1130,9 +1183,11 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
   // ---- Numbered choice from an offered slot/appointment list ----
   let selectedSlot: number | null = null;
   let appointmentChoice: number | null = null;
-  if (!date && !time && intent !== 'greeting' && intent !== 'deny' && intent !== 'confirm') {
+  if (!date && !time && givesDetails) {
     const choice = parseChoice(norm);
-    if (choice !== null) {
+    if (choice !== null && asked === 'service') {
+      service = input.clinic.services[choice - 1]?.name ?? service;
+    } else if (choice !== null) {
       const appointments = input.offeredAppointments;
       const slots = input.offeredSlots;
       const choosingAppointment = appointments.length > 0 && !(flow && flow.targetAppointmentId);
@@ -1145,25 +1200,27 @@ export function analyzeLocally(input: AiAnalyzeInput): AiAnalysis {
   }
 
   // A question in the middle of a flow that is not about clinic facts and
-  // does not supply any booking detail is outside what the rules can answer:
-  // hand over instead of storing it as a name/reason or guessing.
+  // does not supply any booking detail is one the rules cannot answer. Say so
+  // instead of storing it as a name/reason or guessing.
   if (
     flow &&
     question &&
     !date &&
     !time &&
     !name &&
+    !service &&
     !reason &&
     selectedSlot === null &&
     appointmentChoice === null
   ) {
-    return { ...base, intent: 'other', needs_handover: true, handover_reason: 'uncertain' };
+    return { ...base, intent: 'faq', faq_topic: 'other' };
   }
 
   return {
     ...base,
     intent,
     name,
+    service,
     reason,
     date,
     time,
