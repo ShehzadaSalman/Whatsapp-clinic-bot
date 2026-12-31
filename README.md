@@ -48,7 +48,7 @@ Change any value in `clinic.config.json` and restart. No code changes are needed
 
 ## 3. Quick start (local)
 
-**Prerequisites:** Node.js **22 or newer** (tested on Node 24.18 / npm 11.16), npm, and a C/C++ build toolchain if a prebuilt `better-sqlite3` binary is unavailable. For local webhooks, install `cloudflared` or `ngrok`.
+**Prerequisites:** Node.js **24 LTS recommended** (`.nvmrc` pins 24; minimum 22, tested on Node 24.18 / npm 11.16), npm, and a C/C++ build toolchain if a prebuilt `better-sqlite3` binary is unavailable. For local webhooks, install `cloudflared` or `ngrok`.
 
 ```bash
 cd clinic-receptionist-bot
@@ -208,6 +208,7 @@ Meta POST /webhook
 clinic-receptionist-bot/
 ├── .env.example                 # All env vars, blank secrets, comments (safe to commit)
 ├── .gitignore                   # Ignores .env, data/, SQLite files, node_modules, dist
+├── .nvmrc                       # Pins Node.js 24 LTS for local/Railway/Render builds
 ├── README.md                    # This file
 ├── clinic.config.json           # Editable demo clinic facts and schedule
 ├── package.json                 # Scripts and dependencies

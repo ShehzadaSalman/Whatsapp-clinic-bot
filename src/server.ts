@@ -40,6 +40,7 @@ function main(): void {
     logger.info('server_started', {
       port: config.port,
       host: config.host,
+      dbPath: config.dbPath,
       whatsappApiVersion: config.whatsapp.apiVersion,
       aiProvider: config.ai.provider,
       aiModel: config.ai.model,

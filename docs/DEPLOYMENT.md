@@ -24,26 +24,46 @@ Health check path: `GET /health` → `200 {"status":"ok"}`. In `package.json`, `
 
 ## Option A — Railway
 
-1. Push the project to a GitHub repository (make sure `.env` is not committed; `.gitignore` covers it).
-2. In [Railway](https://railway.com), **New Project → Deploy from GitHub repo** and select the repository.
-3. Service settings:
-   - **Build command:** `npm ci && npm run build`
-   - **Start command:** `npm start`
-   - **Healthcheck path:** `/health` (optional but recommended)
-   - **Node version:** set `NODE_VERSION=22` (or newer) if Railway's default differs.
-4. **Add a volume** to the service and mount it, for example at `/data`.
-5. Set variables (Service → Variables):
+> Railway's `railway.json` / `railway.toml` **config-as-code is deprecated** (existing files stop being read on 1 January 2027). This repo intentionally does **not** rely on it; configure the settings below in the Railway dashboard. `.nvmrc` in the repo pins Node.js 24 LTS for the build.
+
+1. The project is a Git repository with a GitHub remote. Make sure `.env` is not committed (`.gitignore` covers it) and the code is pushed.
+2. In [Railway](https://railway.com), **New Project → Deploy from GitHub repo** and select the repository. Railway's default builder (Railpack) detects Node from `package.json` / `.nvmrc`.
+3. Open the service → **Settings**:
+   - **Build → Build Command:** `npm ci && npm run build`
+   - **Deploy → Custom Start Command:** `npm start`
+   - **Deploy → Healthcheck Path:** `/health`, **Healthcheck Timeout:** `60`
+   - **Deploy → Restart Policy:** `On Failure`, max retries `10`
+   - **Deploy → Replicas:** `1` (never scale above one; SQLite and the in-process queue are single-instance)
+   - **Deploy → Sleep Application / Serverless:** off (the service must stay awake to receive webhooks)
+   - **Deploy → Deployment Teardown** (if shown on your plan): **Overlap** `0` seconds and **Draining** `20` seconds. Overlap would let two containers touch the same SQLite volume; draining gives the app its graceful-shutdown window (the app waits up to 15 s for queued work).
+4. **Add a volume** to the service (Service → Volumes / right-click → Add Volume) and mount it at **`/data`**. The app must store its database on this volume; without it, every deploy or restart wipes all bookings and dedupe records.
+5. Open **Variables → Raw Editor** (or add one by one) and set:
    - `DB_PATH=/data/clinic.db`
    - `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `AI_API_KEY`
    - Optional: `AI_PROVIDER`, `AI_MODEL`, `STAFF_ALERT_WEBHOOK_URL`, `STAFF_ALERT_WEBHOOK_TOKEN`, `STAFF_WHATSAPP_NUMBER`, template names, `LOG_LEVEL=info`
-   - `PORT` is provided by Railway; the app reads it. `HOST` defaults to `0.0.0.0`.
-   - Do **not** commit these to the repo.
-6. **Settings → Networking → Generate Domain** (or attach a custom domain). Railway gives you HTTPS automatically. Your callback URL is `https://<railway-domain>/webhook`.
-7. In Railway, ensure there is exactly **1 replica**. Do not add a second instance sharing the same volume.
-8. Redeploy, then watch the deploy logs for `server_started`. Check `curl https://<railway-domain>/health`.
-9. Run the admin CLI using Railway's shell on the service (`railway ssh` or the dashboard terminal): `node dist/admin.js list`.
+   - Do **not** set `PORT`: Railway injects it and the app reads it. `HOST` defaults to `0.0.0.0`.
+   - Do **not** commit these to the repo; enter them only in Railway.
+6. **Settings → Networking → Generate Domain** (or attach a custom domain). Railway gives you HTTPS automatically. Your Meta callback URL is `https://<railway-domain>/webhook`.
+7. Wait for the deploy to finish. In **Deploy Logs**, confirm the line `server_started` includes `"dbPath":"/data/clinic.db"` — that proves the app is writing to the mounted volume and not ephemeral storage. Then check:
+   ```bash
+   curl https://<railway-domain>/health
+   # {"status":"ok"}
+   ```
+   If the log shows a different path, fix `DB_PATH` and the volume mount before continuing.
+8. In the Railway dashboard open the service's **Shell** (or install the Railway CLI and use `railway ssh` after `railway login` / `railway link`), then run admin commands against the same database:
+   ```bash
+   node dist/admin.js list
+   ```
+   Run the admin CLI from the shell, not with `railway run` on your laptop: `railway run` would execute locally without access to the volume's SQLite file.
+9. **Persistence check:** redeploy the service once (Deploy → Redeploy), then run `node dist/admin.js list` again or send a test message. Anything written before the redeploy must still be there. If it is not, the volume is missing or `DB_PATH` points outside `/data`.
+10. Continue with [`META_SETUP.md`](META_SETUP.md) to set the webhook URL and switch to Live mode.
 
-**Backups:** Railway volumes are not a substitute for backups. Periodically copy `/data/clinic.db` off the volume (for example a scheduled job) and store it securely; it contains personal data.
+**Backups:** Railway volumes are not a substitute for backups. Enable volume backups if your plan provides them, and/or periodically copy `/data/clinic.db` (using SQLite's `.backup` or a consistent snapshot) off the volume to secure storage; it contains personal data. Don't copy a live database file with plain `cp` while the service is writing — use `sqlite3 /data/clinic.db ".backup '/data/backup.db'"` in the service shell and then download that file.
+
+**Troubleshooting:**
+- Build fails on `better-sqlite3`: confirm the build is using Node 24 from `.nvmrc`; Railpack provides a C++ toolchain if a prebuilt binary is unavailable. Avoid pinning an unsupported Node version.
+- The service restarts repeatedly or `/health` never goes green: open Deploy Logs; a startup error lists missing variable names or the clinic config path, never secret values.
+- Data disappears after a deploy: the volume is not mounted at `/data`, or `DB_PATH` is not `/data/clinic.db`.
 
 ---
 
@@ -57,7 +77,7 @@ Health check path: `GET /health` → `200 {"status":"ok"}`. In `package.json`, `
    - **Start command:** `npm start`
    - **Health check path:** `/health`
    - **Instance type:** one instance only (no autoscaling; avoid "zero-downtime deploys" if they would briefly run two instances against SQLite).
-   - **Node version:** set `NODE_VERSION=22` or newer.
+   - **Node version:** uses `.nvmrc` (Node 24 LTS); minimum supported is Node 22.
 4. **Environment → Add Disk** (paid feature on most plans): mount path `/data`, size as needed. Set `DB_PATH=/data/clinic.db`. Without a disk, Render's filesystem is ephemeral and data is lost on every deploy/restart.
 5. Add environment variables/secrets (same list as Railway). `PORT` is injected by Render; the app reads it. `HOST` defaults to `0.0.0.0`.
 6. Deploy. Render provides `https://<service>.onrender.com` with TLS. Callback URL: `https://<service>.onrender.com/webhook`.
@@ -265,7 +285,7 @@ sudo -u clinic DB_PATH=/opt/clinic-bot/data/clinic.db node dist/admin.js delete 
 - [ ] `GET https://<host>/health` returns `{"status":"ok"}`.
 - [ ] Logs show `server_started` once and no `staff_notification_unconfigured_at_startup` warning (or you accept the warning knowingly).
 - [ ] `.env` is not in the repo (`git status` clean of secrets) and secrets are set in the platform's environment settings.
-- [ ] Persistent disk mounted and `DB_PATH` points to it; restart the service and confirm conversations/bookings are still in `admin list`.
+- [ ] Persistent disk/volume mounted at `/data` and `DB_PATH=/data/clinic.db`; `server_started` logs that `dbPath`; after a redeploy, existing conversations/bookings are still visible in `admin list`.
 - [ ] Exactly one instance/replica is running.
 - [ ] Meta callback URL is `https://<host>/webhook`; verification succeeds; the `messages` field is subscribed and the app is subscribed to the WABA.
 - [ ] App is in Live mode for real customer traffic.
